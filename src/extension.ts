@@ -4,17 +4,78 @@ import * as vscode from 'vscode';
 
 import {
     DEFAULT_DESCRIPTION_KEY,
+    DEFAULT_DICTIONARY_FILE,
     DEFAULT_UUID_KEY,
     SourceConfig,
-    getSources,
+    collectSources,
+    configFilePath,
+    dictionaryPath,
     hoverEnabled,
-    resolveSourcePath,
+    readProjectConfig,
     statusBarEnabled,
     statusBarMaxLength,
     workspaceRoot,
 } from './config';
 import { DefinitionEntry, extractEntries } from './indexer';
-import { UUID_PATTERN, firstUuidIn } from './uuid';
+import {
+    appendToTopLevelArray,
+    appendTopLevelProperty,
+    findLineOf,
+    inlineObjectJson,
+    parseJsonc,
+} from './jsonc';
+import { UUID_PATTERN, firstUuidIn, isUuid } from './uuid';
+
+const CONFIG_TEMPLATE = (dictionary: string): string => `{
+  // UUID Reference project configuration. Comments and trailing commas are allowed.
+  // Paths may be absolute, ~/..., \${workspaceFolder}/... or relative to the workspace folder.
+
+  // Personal dictionary: a plain "UUID": "description" map you can edit by hand.
+  // It has the highest priority when a UUID is defined in several files.
+  "dictionary": ${JSON.stringify(dictionary)},
+
+  // More definition files. Each may use its own key names (dot paths like "meta.id" work).
+  "sources": [
+    // { "path": "data/services.json", "uuidKey": "id", "descriptionKey": "description" }
+  ]
+}
+`;
+
+const DICTIONARY_TEMPLATE = `{
+  // Personal UUID dictionary: one "UUID": "description" pair per line.
+  // Comments and trailing commas are allowed; changes are picked up automatically.
+  // Example:
+  // "f47ac10b-58cc-4372-a567-0e02b2c3d479": "User Authentication Service"
+}
+`;
+
+async function fileExists(p: string): Promise<boolean> {
+    try {
+        await fs.promises.access(p);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** Create `file` with `content` unless it already exists. Returns true when created. */
+async function createIfMissing(file: string, content: string): Promise<boolean> {
+    if (await fileExists(file)) {
+        return false;
+    }
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(file, content, 'utf8');
+    return true;
+}
+
+/** Workspace-relative, forward-slash path when `file` is inside the workspace. */
+function toWorkspaceRelative(file: string): string {
+    const root = workspaceRoot();
+    if (root && file.startsWith(root + path.sep)) {
+        return path.relative(root, file).split(path.sep).join('/');
+    }
+    return file;
+}
 
 /* -------------------------------------------------------------------------- */
 /*  Index: loads all configured JSON sources into one lookup map              */
@@ -23,6 +84,7 @@ import { UUID_PATTERN, firstUuidIn } from './uuid';
 class UuidIndex {
     private entries = new Map<string, DefinitionEntry>();
     private warnings: string[] = [];
+    private watched: string[] = [];
     private loaded = false;
     private loading: Promise<void> | undefined;
 
@@ -52,24 +114,26 @@ class UuidIndex {
         const warnings: string[] = [];
         let fileCount = 0;
 
-        for (const src of getSources()) {
-            const resolved = resolveSourcePath(src.path);
-            if (!resolved) {
-                warnings.push(`Could not resolve path "${src.path}" (is a workspace folder open?)`);
-                continue;
-            }
+        const collected = await collectSources();
+        warnings.push(...collected.warnings);
+        this.watched = collected.watchPaths;
+
+        for (const src of collected.sources) {
+            const resolved = src.resolvedPath;
 
             let text: string;
             try {
                 text = await fs.promises.readFile(resolved, 'utf8');
             } catch (err) {
-                warnings.push(`Cannot read ${resolved}: ${(err as Error).message}`);
+                if (!(src.optional && (err as NodeJS.ErrnoException).code === 'ENOENT')) {
+                    warnings.push(`Cannot read ${resolved}: ${(err as Error).message}`);
+                }
                 continue;
             }
 
             let root: unknown;
             try {
-                root = JSON.parse(text);
+                root = parseJsonc(text).value;
             } catch (err) {
                 warnings.push(`Invalid JSON in ${resolved}: ${(err as Error).message}`);
                 continue;
@@ -77,8 +141,8 @@ class UuidIndex {
 
             fileCount++;
             const extracted = extractEntries(root, {
-                uuidKey: (src.uuidKey ?? '').trim() || DEFAULT_UUID_KEY,
-                descriptionKey: (src.descriptionKey ?? '').trim() || DEFAULT_DESCRIPTION_KEY,
+                uuidKey: src.uuidKey,
+                descriptionKey: src.descriptionKey,
                 sourcePath: resolved,
             });
 
@@ -91,7 +155,7 @@ class UuidIndex {
                 next.set(entry.normalizedUuid, entry);
             }
             this.output.appendLine(
-                `Loaded ${extracted.length} definition(s) from ${resolved}` +
+                `Loaded ${extracted.length} definition(s) from ${resolved} [${src.origin}]` +
                     (duplicates ? ` — skipped ${duplicates} duplicate UUID(s)` : '')
             );
         }
@@ -114,6 +178,11 @@ class UuidIndex {
 
     getWarnings(): string[] {
         return [...this.warnings];
+    }
+
+    /** Files to watch for changes (sources + project config file). */
+    watchPaths(): string[] {
+        return [...this.watched];
     }
 
     size(): number {
@@ -184,7 +253,7 @@ export function activate(context: vscode.ExtensionContext) {
                 );
             } else {
                 statusItem.text = `$(question) ${uuid.slice(0, 8)}… — not in definitions`;
-                statusItem.tooltip = `No definition found for ${uuid}.\nClick to look it up, or add sources in the UUID Reference settings.`;
+                statusItem.tooltip = `No definition found for ${uuid}.\nClick to look it up or add it to your dictionary.`;
             }
             statusItem.show();
         });
@@ -198,16 +267,14 @@ export function activate(context: vscode.ExtensionContext) {
     /* --------------------------- File watching ---------------------------- */
 
     let watcherDisposables: vscode.Disposable[] = [];
+    context.subscriptions.push({ dispose: () => watcherDisposables.forEach(d => d.dispose()) });
+
     const rebuildWatchers = (): void => {
         watcherDisposables.forEach(d => d.dispose());
         watcherDisposables = [];
 
         const dirToNames = new Map<string, Set<string>>();
-        for (const src of getSources()) {
-            const resolved = resolveSourcePath(src.path);
-            if (!resolved) {
-                continue;
-            }
+        for (const resolved of index.watchPaths()) {
             const dir = path.dirname(resolved);
             if (!dirToNames.has(dir)) {
                 dirToNames.set(dir, new Set());
@@ -223,26 +290,32 @@ export function activate(context: vscode.ExtensionContext) {
                     new vscode.RelativePattern(vscode.Uri.file(dir), pattern)
                 );
                 const onFileEvent = () => {
-                    void index.reload().then(updateStatusBar);
+                    // Reload everything: the project config file may have changed the source list.
+                    void refresh();
                 };
-                watcher.onDidChange(onFileEvent, null, context.subscriptions);
-                watcher.onDidCreate(onFileEvent, null, context.subscriptions);
-                watcher.onDidDelete(onFileEvent, null, context.subscriptions);
-                watcherDisposables.push(watcher);
-                context.subscriptions.push(watcher);
+                watcherDisposables.push(
+                    watcher,
+                    watcher.onDidChange(onFileEvent),
+                    watcher.onDidCreate(onFileEvent),
+                    watcher.onDidDelete(onFileEvent)
+                );
             } catch {
                 // watching is best-effort (e.g. unsupported path); reload command still works
             }
         });
     };
 
+    /** Reload all definitions, re-create file watchers and refresh the status bar. */
+    const refresh = async (): Promise<void> => {
+        await index.reload();
+        rebuildWatchers();
+        updateStatusBar();
+    };
+
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(e => {
             if (e.affectsConfiguration('uuidReference')) {
-                void index.reload().then(() => {
-                    rebuildWatchers();
-                    updateStatusBar();
-                });
+                void refresh();
             }
         })
     );
@@ -293,6 +366,22 @@ export function activate(context: vscode.ExtensionContext) {
 
     /* ------------------------------ Commands ------------------------------- */
 
+    /** Open a file and, when given, reveal the first line mentioning `needle`. */
+    const openFileAt = async (file: string, needle?: string): Promise<void> => {
+        try {
+            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+            const editor = await vscode.window.showTextDocument(doc);
+            const line = needle ? findLineOf(doc.getText(), needle) : -1;
+            if (line >= 0) {
+                const range = doc.lineAt(line).range;
+                editor.selection = new vscode.Selection(range.start, range.end);
+                editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+            }
+        } catch (err) {
+            void vscode.window.showErrorMessage(`Cannot open ${file}: ${(err as Error).message}`);
+        }
+    };
+
     /** Details QuickPick for a single entry (copy description / UUID, open file). */
     const showEntryDetails = (entry: DefinitionEntry): void => {
         const qp = vscode.window.createQuickPick();
@@ -318,12 +407,7 @@ export function activate(context: vscode.ExtensionContext) {
                 await vscode.env.clipboard.writeText(entry.uuid);
                 vscode.window.setStatusBarMessage('$(check) UUID copied', 2000);
             } else if (item.label.includes('Open source file')) {
-                try {
-                    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(entry.sourcePath));
-                    await vscode.window.showTextDocument(doc);
-                } catch (err) {
-                    void vscode.window.showErrorMessage(`Cannot open ${entry.sourcePath}: ${(err as Error).message}`);
-                }
+                await openFileAt(entry.sourcePath, entry.uuid);
             }
         });
         qp.onDidHide(() => qp.dispose());
@@ -381,16 +465,16 @@ export function activate(context: vscode.ExtensionContext) {
             if (!entry) {
                 const pick = await vscode.window.showWarningMessage(
                     `No definition found for ${uuid}`,
+                    'Add to Dictionary…',
                     'Browse All UUIDs',
-                    'Reload Definition Files',
-                    'Open Settings'
+                    'Reload Definition Files'
                 );
-                if (pick === 'Browse All UUIDs') {
+                if (pick === 'Add to Dictionary…') {
+                    void vscode.commands.executeCommand('uuidReference.addToDictionary', uuid);
+                } else if (pick === 'Browse All UUIDs') {
                     void vscode.commands.executeCommand('uuidReference.browse');
                 } else if (pick === 'Reload Definition Files') {
                     void vscode.commands.executeCommand('uuidReference.reload');
-                } else if (pick === 'Open Settings') {
-                    void vscode.commands.executeCommand('uuidReference.openSettings');
                 }
                 return;
             }
@@ -404,14 +488,17 @@ export function activate(context: vscode.ExtensionContext) {
             const entries = index.all();
             if (entries.length === 0) {
                 const pick = await vscode.window.showInformationMessage(
-                    'No UUID definitions loaded yet. Point the extension at one or more JSON files.',
+                    'No UUID definitions loaded yet. Add entries to your dictionary or point the extension at JSON files.',
+                    'Add to Dictionary…',
                     'Add Definition File…',
-                    'Open Settings'
+                    'Open Project Config'
                 );
-                if (pick === 'Add Definition File…') {
+                if (pick === 'Add to Dictionary…') {
+                    void vscode.commands.executeCommand('uuidReference.addToDictionary');
+                } else if (pick === 'Add Definition File…') {
                     void vscode.commands.executeCommand('uuidReference.addSource');
-                } else if (pick === 'Open Settings') {
-                    void vscode.commands.executeCommand('uuidReference.openSettings');
+                } else if (pick === 'Open Project Config') {
+                    void vscode.commands.executeCommand('uuidReference.openConfigFile');
                 }
                 return;
             }
@@ -441,9 +528,7 @@ export function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(
         vscode.commands.registerCommand('uuidReference.reload', async () => {
-            await index.reload();
-            rebuildWatchers();
-            updateStatusBar();
+            await refresh();
 
             const message = `UUID Reference: ${index.size()} definition(s) loaded.`;
             const warnings = index.getWarnings();
@@ -499,64 +584,230 @@ export function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            let target = vscode.ConfigurationTarget.Global;
-            let storedPath = fileUri.fsPath;
+            const newSource: SourceConfig = {
+                path: fileUri.fsPath,
+                uuidKey: uuidKey.trim() || DEFAULT_UUID_KEY,
+                descriptionKey: descriptionKey.trim() || DEFAULT_DESCRIPTION_KEY,
+            };
 
-            const root = workspaceRoot();
-            if (root) {
-                interface ScopeItem extends vscode.QuickPickItem {
-                    target: vscode.ConfigurationTarget;
-                }
-                const scopePick = await vscode.window.showQuickPick<ScopeItem>(
-                    [
-                        {
-                            label: '$(repo) Workspace',
-                            description: 'Saved in .vscode/settings.json (this workspace only)',
-                            target: vscode.ConfigurationTarget.Workspace,
-                        },
-                        {
-                            label: '$(account) Global (User)',
-                            description: 'Saved in your user settings (all workspaces)',
-                            target: vscode.ConfigurationTarget.Global,
-                        },
-                    ],
-                    { title: 'Configuration scope', placeHolder: 'Where should this source be saved?' }
-                );
+            type Scope = 'configFile' | 'workspace' | 'global';
+            interface ScopeItem extends vscode.QuickPickItem {
+                scope: Scope;
+            }
+            const scopeItems: ScopeItem[] = [];
+            const cfgFile = configFilePath();
+            if (cfgFile) {
+                scopeItems.push({
+                    label: '$(file-code) Project config file',
+                    description: `Saved in ${toWorkspaceRelative(cfgFile)} (easy to edit by hand)`,
+                    scope: 'configFile',
+                });
+            }
+            if (workspaceRoot()) {
+                scopeItems.push({
+                    label: '$(repo) Workspace settings',
+                    description: 'Saved in .vscode/settings.json (this workspace only)',
+                    scope: 'workspace',
+                });
+            }
+            scopeItems.push({
+                label: '$(account) User settings',
+                description: 'Saved in your user settings (all workspaces)',
+                scope: 'global',
+            });
+
+            let scope: Scope = 'global';
+            if (scopeItems.length > 1) {
+                const scopePick = await vscode.window.showQuickPick<ScopeItem>(scopeItems, {
+                    title: 'Where should this source be saved?',
+                });
                 if (!scopePick) {
                     return;
                 }
-                target = scopePick.target;
-                if (
-                    target === vscode.ConfigurationTarget.Workspace &&
-                    fileUri.fsPath.startsWith(root + path.sep)
-                ) {
-                    storedPath = path.relative(root, fileUri.fsPath).split(path.sep).join('/');
+                scope = scopePick.scope;
+            }
+            if (scope !== 'global') {
+                newSource.path = toWorkspaceRelative(fileUri.fsPath);
+            }
+
+            try {
+                if (scope === 'configFile' && cfgFile) {
+                    const dict = toWorkspaceRelative(dictionaryPath({}) ?? DEFAULT_DICTIONARY_FILE);
+                    await createIfMissing(cfgFile, CONFIG_TEMPLATE(dict));
+                    const text = await fs.promises.readFile(cfgFile, 'utf8');
+                    const updated = appendToTopLevelArray(
+                        text,
+                        'sources',
+                        inlineObjectJson({ ...newSource })
+                    );
+                    await fs.promises.writeFile(cfgFile, updated, 'utf8');
+                } else {
+                    const cfg = vscode.workspace.getConfiguration('uuidReference');
+                    const sources = [...(cfg.get<SourceConfig[]>('sources') ?? []), newSource];
+                    await cfg.update(
+                        'sources',
+                        sources,
+                        scope === 'workspace' ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global
+                    );
+                }
+            } catch (err) {
+                void vscode.window.showErrorMessage(`UUID Reference: could not save source — ${(err as Error).message}`);
+                return;
+            }
+
+            await refresh();
+            void vscode.window.showInformationMessage(
+                `UUID Reference: added ${path.basename(newSource.path)} — ${index.size()} definition(s) indexed.`
+            );
+        })
+    );
+
+    /* ----------------------- Dictionary & config file ----------------------- */
+
+    /** Resolve the personal dictionary path from the project config file. */
+    const getDictionaryFile = async (): Promise<string | undefined> => {
+        const project = await readProjectConfig();
+        const file = dictionaryPath(project.config);
+        if (!file) {
+            void vscode.window.showErrorMessage(
+                'UUID Reference: cannot locate the dictionary file. Open a folder, or set an absolute "dictionary" path in the project config file.'
+            );
+        }
+        return file;
+    };
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('uuidReference.openConfigFile', async () => {
+            const file = configFilePath();
+            if (!file) {
+                void vscode.window.showErrorMessage(
+                    'UUID Reference: open a folder first, or set "uuidReference.configFile" to an absolute path.'
+                );
+                return;
+            }
+            try {
+                const dict = toWorkspaceRelative(dictionaryPath({}) ?? DEFAULT_DICTIONARY_FILE);
+                if (await createIfMissing(file, CONFIG_TEMPLATE(dict))) {
+                    output.appendLine(`Created project config file ${file}`);
+                }
+            } catch (err) {
+                void vscode.window.showErrorMessage(`UUID Reference: cannot create ${file} — ${(err as Error).message}`);
+                return;
+            }
+            await refresh();
+            await openFileAt(file);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('uuidReference.openDictionary', async () => {
+            const file = await getDictionaryFile();
+            if (!file) {
+                return;
+            }
+            try {
+                if (await createIfMissing(file, DICTIONARY_TEMPLATE)) {
+                    output.appendLine(`Created dictionary file ${file}`);
+                }
+            } catch (err) {
+                void vscode.window.showErrorMessage(`UUID Reference: cannot create ${file} — ${(err as Error).message}`);
+                return;
+            }
+            await refresh();
+            await openFileAt(file);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('uuidReference.addToDictionary', async (preset?: unknown) => {
+            await index.ensureLoaded();
+
+            // 1. Which UUID? Argument → selection / cursor → ask.
+            let uuid = typeof preset === 'string' && isUuid(preset) ? preset.trim() : undefined;
+            if (!uuid) {
+                const text = getLookupText();
+                uuid = text ? firstUuidIn(text) : undefined;
+            }
+            if (!uuid) {
+                uuid = (
+                    await vscode.window.showInputBox({
+                        title: 'Add to Dictionary — UUID',
+                        prompt: 'UUID to describe (8-4-4-4-12 hex form)',
+                        validateInput: v => (isUuid(v) ? undefined : 'Not a valid UUID'),
+                    })
+                )?.trim();
+                if (!uuid) {
+                    return;
                 }
             }
 
-            const cfg = vscode.workspace.getConfiguration('uuidReference');
-            const sources = [...(cfg.get<SourceConfig[]>('sources') ?? [])];
-            sources.push({
-                path: storedPath,
-                uuidKey: uuidKey.trim() || DEFAULT_UUID_KEY,
-                descriptionKey: descriptionKey.trim() || DEFAULT_DESCRIPTION_KEY,
-            });
-            await cfg.update('sources', sources, target);
+            const file = await getDictionaryFile();
+            if (!file) {
+                return;
+            }
 
-            await index.reload();
-            rebuildWatchers();
-            updateStatusBar();
-            void vscode.window.showInformationMessage(
-                `UUID Reference: added ${path.basename(storedPath)} — ${index.size()} definition(s) indexed.`
+            // 2. Already in the dictionary? Then just open it there.
+            const existing = index.get(uuid);
+            if (existing && path.normalize(existing.sourcePath) === path.normalize(file)) {
+                const pick = await vscode.window.showInformationMessage(
+                    `${uuid} is already in your dictionary: “${truncate(collapseWhitespace(existing.description), 60)}”`,
+                    'Edit in Dictionary'
+                );
+                if (pick === 'Edit in Dictionary') {
+                    await openFileAt(file, uuid);
+                }
+                return;
+            }
+
+            // 3. Description.
+            const description = await vscode.window.showInputBox({
+                title: `Add to Dictionary — ${uuid}`,
+                prompt: existing
+                    ? `Currently defined in ${path.basename(existing.sourcePath)}; your dictionary entry will take priority.`
+                    : 'Description for this UUID',
+                value: existing?.description ?? '',
+                validateInput: v => (v.trim() ? undefined : 'Description cannot be empty'),
+            });
+            if (description === undefined) {
+                return;
+            }
+
+            // 4. Write it (comment-preserving textual insert).
+            const openDoc = (vscode.workspace.textDocuments ?? []).find(
+                d => d.uri.fsPath && path.normalize(d.uri.fsPath) === path.normalize(file)
             );
+            if (openDoc?.isDirty) {
+                void vscode.window.showWarningMessage(
+                    'UUID Reference: the dictionary has unsaved changes. Save it first, then try again.'
+                );
+                return;
+            }
+            try {
+                await createIfMissing(file, DICTIONARY_TEMPLATE);
+                const text = await fs.promises.readFile(file, 'utf8');
+                const updated = appendTopLevelProperty(text, uuid, JSON.stringify(description.trim()));
+                await fs.promises.writeFile(file, updated, 'utf8');
+            } catch (err) {
+                void vscode.window.showErrorMessage(
+                    `UUID Reference: could not update ${path.basename(file)} — ${(err as Error).message}`
+                );
+                return;
+            }
+
+            await refresh();
+            const pick = await vscode.window.showInformationMessage(
+                `UUID Reference: added ${uuid} to ${path.basename(file)}.`,
+                'Open Dictionary'
+            );
+            if (pick === 'Open Dictionary') {
+                await openFileAt(file, uuid);
+            }
         })
     );
 
     /* ------------------------------ Startup -------------------------------- */
 
-    void index.reload().then(() => {
-        rebuildWatchers();
-        updateStatusBar();
+    void refresh().then(() => {
         output.appendLine('UUID Reference activated.');
     });
 

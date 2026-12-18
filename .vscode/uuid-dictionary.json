@@ -1,0 +1,6 @@
+{
+  // Personal UUID dictionary: one "UUID": "description" pair per line.
+  // Comments and trailing commas are allowed; changes are picked up automatically.
+  "0f8fad5b-d9cb-469f-a165-70867728950e": "Demo: personal dictionary entry",
+  "f47ac10b-58cc-4372-a567-0e02b2c3d479": "Auth Service (my own note; overrides service-registry.json)"
+}

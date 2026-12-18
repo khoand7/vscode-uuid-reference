@@ -140,5 +140,74 @@ test('sample: feature-flags.json (custom dot-path keys)', () => {
     assert.ok(entries.some(e => e.description === 'Feature flag: dark-mode rollout'));
 });
 
+/* ------------------------------ JSONC helpers ----------------------------- */
+
+const { parseJsonc, appendTopLevelProperty, appendToTopLevelArray, inlineObjectJson, findLineOf } =
+    require('../out/jsonc.js');
+
+console.log('\njsonc tests:');
+
+test('parseJsonc: comments and trailing commas', () => {
+    const { value, hadComments } = parseJsonc('{\n  // c\n  "a": "x // not a comment", /* b */\n  "b": [1, 2,],\n}');
+    assert.deepStrictEqual(value, { a: 'x // not a comment', b: [1, 2] });
+    assert.strictEqual(hadComments, true);
+});
+
+test('parseJsonc: strings with escaped quotes and BOM', () => {
+    const { value } = parseJsonc('\ufeff{ "a": "say \\"hi\\" /* x */" }');
+    assert.deepStrictEqual(value, { a: 'say "hi" /* x */' });
+});
+
+test('parseJsonc: invalid JSON still throws', () => {
+    assert.throws(() => parseJsonc('{ "a": }'));
+});
+
+test('appendTopLevelProperty: non-empty object keeps comments', () => {
+    const src = '{\n  // note\n  "a": "1" // tail\n}\n';
+    const out = appendTopLevelProperty(src, 'b', '"2"');
+    assert.ok(out.includes('// note'));
+    assert.deepStrictEqual(parseJsonc(out).value, { a: '1', b: '2' });
+});
+
+test('appendTopLevelProperty: trailing comma preserved and valid', () => {
+    const out = appendTopLevelProperty('{\n  "a": "1",\n}', 'b', '"2"');
+    assert.deepStrictEqual(parseJsonc(out).value, { a: '1', b: '2' });
+});
+
+test('appendTopLevelProperty: empty object with only comments', () => {
+    const src = '{\n  // header comment\n}\n';
+    const out = appendTopLevelProperty(src, 'k', '"v"');
+    assert.deepStrictEqual(parseJsonc(out).value, { k: 'v' });
+    assert.ok(out.indexOf('// header comment') < out.indexOf('"k"'), 'entry should go after comments');
+});
+
+test('appendTopLevelProperty: compact {} and CRLF', () => {
+    assert.deepStrictEqual(parseJsonc(appendTopLevelProperty('{}', 'k', '"v"')).value, { k: 'v' });
+    const crlf = appendTopLevelProperty('{\r\n  "a": 1\r\n}', 'b', '2');
+    assert.ok(crlf.includes(',\r\n  "b": 2'));
+});
+
+test('appendTopLevelProperty: rejects non-object root', () => {
+    assert.throws(() => appendTopLevelProperty('[1]', 'k', '1'));
+});
+
+test('appendToTopLevelArray: appends to existing array (nested "sources" ignored)', () => {
+    const src = '{\n  "x": { "sources": [] },\n  "sources": [\n    // example\n  ]\n}';
+    const out = appendToTopLevelArray(src, 'sources', inlineObjectJson({ path: 'a.json', uuidKey: 'id' }));
+    const v = parseJsonc(out).value;
+    assert.deepStrictEqual(v.sources, [{ path: 'a.json', uuidKey: 'id' }]);
+    assert.deepStrictEqual(v.x.sources, []);
+});
+
+test('appendToTopLevelArray: creates the array when missing', () => {
+    const out = appendToTopLevelArray('{ "dictionary": "d.json" }', 'sources', '{ "path": "a.json" }');
+    assert.deepStrictEqual(parseJsonc(out).value, { dictionary: 'd.json', sources: [{ path: 'a.json' }] });
+});
+
+test('findLineOf: case-insensitive line lookup', () => {
+    assert.strictEqual(findLineOf('{\n  "a": 1,\n  "ABC": 2\n}', 'abc'), 2);
+    assert.strictEqual(findLineOf('{}', 'zzz'), -1);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

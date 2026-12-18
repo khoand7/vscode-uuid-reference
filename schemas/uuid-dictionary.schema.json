@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "UUID Reference personal dictionary",
+  "description": "A map of UUID → description used by the UUID Reference extension.",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" }
+  },
+  "patternProperties": {
+    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$": {
+      "anyOf": [
+        { "type": "string", "description": "Description shown for this UUID." },
+        {
+          "type": "object",
+          "properties": { "description": { "type": "string" } },
+          "required": ["description"]
+        }
+      ]
+    }
+  },
+  "additionalProperties": {
+    "not": {},
+    "errorMessage": "Keys must be UUIDs in 8-4-4-4-12 hex form."
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "UUID Reference project config",
+  "description": "Lists the personal UUID dictionary and extra definition files for the UUID Reference extension.",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" },
+    "dictionary": {
+      "type": "string",
+      "default": ".vscode/uuid-dictionary.json",
+      "markdownDescription": "Personal dictionary: a plain `\"UUID\": \"description\"` map you can edit by hand. Highest priority when a UUID is defined more than once. Absolute, `~/…`, `${workspaceFolder}/…` or workspace-relative path."
+    },
+    "sources": {
+      "type": "array",
+      "markdownDescription": "Extra JSON definition files. The first file listed wins when the same UUID appears more than once.",
+      "items": {
+        "type": "object",
+        "required": ["path"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "markdownDescription": "Path to the JSON file: absolute, `~/…`, `${workspaceFolder}/…` or relative to the workspace folder."
+          },
+          "uuidKey": {
+            "type": "string",
+            "default": "id",
+            "markdownDescription": "Key containing the UUID. Dot paths (e.g. `meta.id`) are supported."
+          },
+          "descriptionKey": {
+            "type": "string",
+            "default": "description",
+            "markdownDescription": "Key containing the description. Dot paths (e.g. `details.label`) are supported."
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

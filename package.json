@@ -2,7 +2,7 @@
   "name": "vscode-uuid-reference",
   "displayName": "UUID Reference",
   "description": "Show human-readable descriptions for UUIDs from your own JSON definition files — via hover, the status bar on selection, and quick lookup commands.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "vscode-uuid-reference-local",
   "license": "MIT",
   "engines": {
@@ -38,6 +38,24 @@
         "icon": "$(library)"
       },
       {
+        "command": "uuidReference.addToDictionary",
+        "title": "Add UUID to Dictionary…",
+        "category": "UUID Reference",
+        "icon": "$(add)"
+      },
+      {
+        "command": "uuidReference.openDictionary",
+        "title": "Open Dictionary File",
+        "category": "UUID Reference",
+        "icon": "$(book)"
+      },
+      {
+        "command": "uuidReference.openConfigFile",
+        "title": "Open Project Config File",
+        "category": "UUID Reference",
+        "icon": "$(file-code)"
+      },
+      {
         "command": "uuidReference.reload",
         "title": "Reload Definition Files",
         "category": "UUID Reference",
@@ -62,15 +80,25 @@
           "command": "uuidReference.lookup",
           "when": "editorHasSelection",
           "group": "1_modification@100"
+        },
+        {
+          "command": "uuidReference.addToDictionary",
+          "when": "editorHasSelection",
+          "group": "1_modification@101"
         }
       ]
     },
     "configuration": {
       "title": "UUID Reference",
       "properties": {
+        "uuidReference.configFile": {
+          "type": "string",
+          "default": ".vscode/uuid-reference.json",
+          "markdownDescription": "Hand-editable project config file. It names your personal `dictionary` file (default `.vscode/uuid-dictionary.json`) and lists extra `sources`. Supports absolute paths, `~/…`, `${workspaceFolder}/…` or a workspace-relative path. Run **UUID Reference: Open Project Config File** to create it."
+        },
         "uuidReference.sources": {
           "type": "array",
-          "markdownDescription": "JSON files that map UUIDs to descriptions. Add one entry per file — each file may use its own key names. When the same UUID appears in several files, the first source listed wins.",
+          "markdownDescription": "JSON files that map UUIDs to descriptions, in addition to the personal dictionary and the `sources` listed in the project config file (`uuidReference.configFile`). When the same UUID appears in several files, the dictionary wins, then the config file sources, then these — in listed order.",
           "default": [],
           "items": {
             "type": "object",
@@ -113,7 +141,26 @@
           "description": "Maximum number of description characters shown in the status bar."
         }
       }
-    }
+    },
+    "languages": [
+      {
+        "id": "jsonc",
+        "filenames": [
+          "uuid-reference.json",
+          "uuid-dictionary.json"
+        ]
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "uuid-reference.json",
+        "url": "./schemas/uuid-reference.schema.json"
+      },
+      {
+        "fileMatch": "uuid-dictionary.json",
+        "url": "./schemas/uuid-dictionary.schema.json"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",

@@ -13,6 +13,31 @@ const assert = require('assert');
 
 const SAMPLE_FILE = path.join(__dirname, '..', 'samples', 'service-registry.json');
 const KNOWN_UUID = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+const DICT_UUID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const FLAG_UUID = '3f2504e0-4f89-11d3-9a0c-0305e82c3301';
+const NEW_UUID = '12345678-1234-4234-8234-123456789abc';
+
+// Temporary workspace with a hand-written project config file + dictionary.
+const fs = require('fs');
+const os = require('os');
+const WORKSPACE = fs.mkdtempSync(path.join(os.tmpdir(), 'uuid-ref-smoke-'));
+fs.mkdirSync(path.join(WORKSPACE, '.vscode'));
+const DICT_FILE = path.join(WORKSPACE, '.vscode', 'uuid-dictionary.json');
+const CONFIG_FILE = path.join(WORKSPACE, '.vscode', 'uuid-reference.json');
+fs.writeFileSync(DICT_FILE, `{
+  // my personal notes
+  "${DICT_UUID}": "Dictionary entry",
+  "${KNOWN_UUID}": "Overridden by dictionary", // dictionary wins
+}
+`);
+fs.writeFileSync(CONFIG_FILE, `{
+  // project config
+  "sources": [
+    { "path": ${JSON.stringify(path.join(__dirname, '..', 'samples', 'feature-flags.json'))}, "uuidKey": "meta.guid", "descriptionKey": "details.label" },
+  ],
+}
+`);
+let nextInput; // value returned by the mocked showInputBox
 
 /* ------------------------------ vscode mock ------------------------------ */
 
@@ -25,7 +50,8 @@ const disposable = () => ({ dispose() {} });
 
 const vscodeMock = {
     workspace: {
-        workspaceFolders: [],
+        workspaceFolders: [{ uri: { fsPath: WORKSPACE } }],
+        textDocuments: [],
         getConfiguration: () => ({
             get: (key, def) => (key === 'sources' ? mockSources : def),
             update: async () => {},
@@ -56,7 +82,8 @@ const vscodeMock = {
         showWarningMessage: async () => undefined,
         showErrorMessage: async () => undefined,
         showQuickPick: async () => undefined,
-        showInputBox: async () => undefined,
+        showInputBox: async () => nextInput,
+        showTextDocument: async () => ({}),
         showOpenDialog: async () => undefined,
         setStatusBarMessage: () => disposable(),
         createQuickPick: () => ({
@@ -120,8 +147,9 @@ setTimeout(async () => {
 
     console.log('smoke tests:');
 
-    check('all 5 commands registered', () => {
-        for (const c of ['uuidReference.lookup', 'uuidReference.browse', 'uuidReference.reload', 'uuidReference.addSource', 'uuidReference.openSettings']) {
+    check('all 8 commands registered', () => {
+        for (const c of ['uuidReference.lookup', 'uuidReference.browse', 'uuidReference.reload', 'uuidReference.addSource', 'uuidReference.openSettings',
+            'uuidReference.addToDictionary', 'uuidReference.openDictionary', 'uuidReference.openConfigFile']) {
             assert.ok(registeredCommands.has(c), `missing ${c}`);
         }
     });
@@ -131,7 +159,24 @@ setTimeout(async () => {
         assert.ok(api.all().length >= 6, `expected >=6 entries, got ${api.all().length}`);
         const entry = api.lookup(KNOWN_UUID);
         assert.ok(entry, 'known UUID not found in index');
-        assert.ok(entry.description.includes('Authentication'), `unexpected description: ${entry.description}`);
+        assert.strictEqual(entry.description, 'Overridden by dictionary', 'dictionary should take priority');
+        assert.strictEqual(entry.sourcePath, DICT_FILE);
+    });
+
+    check('personal dictionary (JSONC with comments) is loaded', () => {
+        const entry = api.lookup(DICT_UUID);
+        assert.ok(entry, 'dictionary UUID not found');
+        assert.strictEqual(entry.description, 'Dictionary entry');
+    });
+
+    check('project config file sources are loaded (custom keys)', () => {
+        const entry = api.lookup(FLAG_UUID);
+        assert.ok(entry, 'config-file source UUID not found');
+        assert.strictEqual(entry.description, 'Feature flag: dark-mode rollout');
+    });
+
+    check('settings sources still load alongside the config file', () => {
+        assert.ok(api.lookup('6ba7b810-9dad-11d1-80b4-00c04fd430c8'), 'settings source UUID not found');
     });
 
     check('case-insensitive lookup works', () => {
@@ -142,7 +187,7 @@ setTimeout(async () => {
         assert.ok(statusItems.length === 1, 'status bar item not created');
         const item = statusItems[0];
         assert.ok(item.shown, 'status bar item not shown');
-        assert.ok(item.text.includes('User Authentication'), `unexpected status text: "${item.text}"`);
+        assert.ok(item.text.includes('Overridden by dictionary'), `unexpected status text: "${item.text}"`);
         assert.strictEqual(item.command, 'uuidReference.lookup');
     });
 
@@ -153,7 +198,7 @@ setTimeout(async () => {
         const pos = { line: 0, character: line.indexOf(KNOWN_UUID) + 5 };
         const hover = hoverProviders[0].provideHover(fakeDoc, pos, {});
         assert.ok(hover, 'no hover returned');
-        assert.ok(hover.contents[0].value.includes('Authentication'), 'hover missing description');
+        assert.ok(hover.contents[0].value.includes('Overridden by dictionary'), 'hover missing description');
         assert.strictEqual(hover.range.start.character, line.indexOf(KNOWN_UUID));
     });
 
@@ -174,6 +219,51 @@ setTimeout(async () => {
     await run('reload', 'uuidReference.reload');
     await run('openSettings', 'uuidReference.openSettings');
     await run('addSource (dialog cancelled)', 'uuidReference.addSource');
+    await run('openConfigFile (existing file)', 'uuidReference.openConfigFile');
+    await run('openDictionary (existing file)', 'uuidReference.openDictionary');
+
+    // addToDictionary: preset UUID + mocked description input.
+    nextInput = 'Added from smoke test';
+    try {
+        await registeredCommands.get('uuidReference.addToDictionary')(NEW_UUID);
+        const text = fs.readFileSync(DICT_FILE, 'utf8');
+        assert.ok(text.includes('// my personal notes'), 'comments were not preserved');
+        assert.ok(text.includes(`"${NEW_UUID}": "Added from smoke test"`), 'entry not written');
+        const entry = api.lookup(NEW_UUID);
+        assert.ok(entry && entry.description === 'Added from smoke test', 'new entry not indexed');
+        console.log('  ✓ command "addToDictionary" wrote a comment-preserving entry and re-indexed');
+    } catch (e) {
+        errors.push('addToDictionary');
+        console.error(`  ✗ command "addToDictionary" failed: ${e.message}`);
+    }
+    nextInput = undefined;
+
+    // openDictionary creates a missing dictionary from the template.
+    try {
+        fs.unlinkSync(DICT_FILE);
+        await registeredCommands.get('uuidReference.openDictionary')();
+        assert.ok(fs.existsSync(DICT_FILE), 'dictionary was not created');
+        require('../out/jsonc.js').parseJsonc(fs.readFileSync(DICT_FILE, 'utf8'));
+        console.log('  ✓ command "openDictionary" created a valid dictionary template');
+    } catch (e) {
+        errors.push('openDictionary (create)');
+        console.error(`  ✗ command "openDictionary" (create) failed: ${e.message}`);
+    }
+
+    // openConfigFile creates a missing config file from a valid JSONC template.
+    try {
+        fs.unlinkSync(CONFIG_FILE);
+        await registeredCommands.get('uuidReference.openConfigFile')();
+        const cfg = require('../out/jsonc.js').parseJsonc(fs.readFileSync(CONFIG_FILE, 'utf8')).value;
+        assert.strictEqual(cfg.dictionary, '.vscode/uuid-dictionary.json');
+        assert.deepStrictEqual(cfg.sources, []);
+        console.log('  ✓ command "openConfigFile" created a valid config template');
+    } catch (e) {
+        errors.push('openConfigFile (create)');
+        console.error(`  ✗ command "openConfigFile" (create) failed: ${e.message}`);
+    }
+
+    fs.rmSync(WORKSPACE, { recursive: true, force: true });
 
     if (errors.length) {
         console.error(`\nSMOKE FAILED: ${errors.length} problem(s)`);

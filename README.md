@@ -9,13 +9,18 @@ description**, and it will:
 - Run **“UUID Reference: Look Up Selected UUID”** from the command palette or the editor
   right-click menu → QuickPick with *Copy description*, *Copy UUID* and *Open source file*
 - Run **“UUID Reference: Browse All UUIDs”** → fuzzy-searchable list of every definition
-- Edit a definition file → the index **auto-reloads** (file watcher), or use
+- Keep your own notes in a **personal dictionary** (`.vscode/uuid-dictionary.json`), a plain
+  `"UUID": "description"` map. Edit it by hand, or select a UUID and run
+  **“UUID Reference: Add UUID to Dictionary…”**
+- List your definition files in a **project config file** (`.vscode/uuid-reference.json`)
+  that you can edit by hand and commit with your project
+- Edit any of these files → the index **auto-reloads** (file watcher), or use
   **“UUID Reference: Reload Definition Files”**
 
-Everything is configured through the standard VS Code Settings UI
-(`Ctrl/Cmd+,` → search **“uuidReference”**), plus a guided
-**“UUID Reference: Add Definition File…”** command that walks you through picking a file
-and its keys.
+All of these files accept **comments and trailing commas** (JSONC), and both the config
+file and the dictionary get **autocomplete and validation** from bundled JSON Schemas.
+The `uuidReference.sources` VS Code setting is still supported, and the guided
+**“UUID Reference: Add Definition File…”** command can save to the config file or to settings.
 
 ---
 
@@ -25,8 +30,8 @@ and its keys.
 
 ```bash
 npm install
-npm run package        # produces vscode-uuid-reference-0.1.0.vsix
-code --install-extension vscode-uuid-reference-0.1.0.vsix
+npm run package        # produces vscode-uuid-reference-0.2.0.vsix
+code --install-extension vscode-uuid-reference-0.2.0.vsix
 ```
 
 (In VS Code: *Extensions* view → `…` menu → *Install from VSIX…*.)
@@ -41,11 +46,49 @@ code --install-extension vscode-uuid-reference-0.1.0.vsix
 
 ## Configuration
 
+### Project config file and personal dictionary (recommended)
+
+Run **“UUID Reference: Open Project Config File”** to create `.vscode/uuid-reference.json`:
+
+```jsonc
+{
+  // Personal dictionary: a plain "UUID": "description" map you can edit by hand.
+  // It has the highest priority when a UUID is defined in several files.
+  "dictionary": ".vscode/uuid-dictionary.json",
+
+  // More definition files. Each may use its own key names (dot paths work).
+  "sources": [
+    { "path": "data/service-registry.json" },
+    { "path": "~/team/feature-flags.json", "uuidKey": "meta.guid", "descriptionKey": "details.label" }
+  ]
+}
+```
+
+Run **“UUID Reference: Open Dictionary File”** to create or open the dictionary:
+
+```jsonc
+{
+  "f47ac10b-58cc-4372-a567-0e02b2c3d479": "User Authentication Service",
+  "2f4a9c1e-3b8d-4e5f-9a01-b2c3d4e5f607": { "description": "DB connection lost", "severity": "high" },
+}
+```
+
+Paths in the config file follow the same rules as the setting: absolute, `~/…`,
+`${workspaceFolder}/…` or relative to the first workspace folder. Both files are optional;
+if neither exists, the extension simply uses the `uuidReference.sources` setting.
+**“Add UUID to Dictionary…”** inserts entries as text, so your comments and formatting are kept.
+
+**Priority when a UUID is defined more than once:** personal dictionary → config file
+`sources` (in order) → `uuidReference.sources` setting (in order).
+
+### VS Code settings
+
 Open Settings (`Ctrl/Cmd+,`) and search for `uuidReference`:
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `uuidReference.sources` | array | `[]` | One entry **per JSON definition file** (see below) |
+| `uuidReference.configFile` | string | `.vscode/uuid-reference.json` | Location of the project config file |
+| `uuidReference.sources` | array | `[]` | One entry **per JSON definition file** (see below), added after the config-file sources |
 | `uuidReference.hover.enabled` | boolean | `true` | Show description on hover |
 | `uuidReference.statusBar.enabled` | boolean | `true` | Show description of the selected UUID in the status bar |
 | `uuidReference.statusBar.maxLength` | number | `60` | Truncate status-bar description to N characters |
@@ -129,8 +172,11 @@ Non-string descriptions are JSON-stringified; entries whose key value is not a v
 | --- | --- |
 | `UUID Reference: Look Up Selected UUID` | Looks up the selection (or the UUID under the cursor) and shows details with copy/open actions |
 | `UUID Reference: Browse All UUIDs` | Searchable QuickPick over every indexed definition |
+| `UUID Reference: Add UUID to Dictionary…` | Adds the selected UUID (or one you type in) with a description to your personal dictionary. Also available from the editor right-click menu and from “No definition found” messages |
+| `UUID Reference: Open Dictionary File` | Opens the personal dictionary, creating it from a template if needed |
+| `UUID Reference: Open Project Config File` | Opens `.vscode/uuid-reference.json`, creating it from a template if needed |
 | `UUID Reference: Reload Definition Files` | Re-reads all sources and reports counts/problems |
-| `UUID Reference: Add Definition File…` | Guided flow: pick a JSON file → enter its UUID/description keys → choose Workspace or Global scope |
+| `UUID Reference: Add Definition File…` | Guided flow: pick a JSON file → enter its UUID/description keys → save it to the project config file, workspace settings or user settings |
 | `UUID Reference: Open Settings` | Jumps to the extension’s settings |
 
 ---
@@ -153,9 +199,11 @@ Project layout:
 ```
 src/uuid.ts       UUID regex helpers (pure)
 src/indexer.ts    JSON → entries extraction (pure, unit-tested)
-src/config.ts     settings access + path resolution
+src/jsonc.ts      JSONC parsing + comment-preserving inserts (pure, unit-tested)
+src/config.ts     settings, project config file, dictionary + path resolution
 src/extension.ts  activation, hover, status bar, commands, watchers
 samples/          example definition files for all supported shapes
+schemas/          JSON Schemas for uuid-reference.json and uuid-dictionary.json
 scripts/          indexer unit tests
 ```
 

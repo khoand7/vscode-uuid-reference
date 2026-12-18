@@ -1,0 +1,12 @@
+{
+  // UUID Reference project configuration (demo for this repository).
+  // Comments and trailing commas are allowed.
+
+  // Personal dictionary: a plain "UUID": "description" map you can edit by hand.
+  "dictionary": ".vscode/uuid-dictionary.json",
+
+  // More definition files. Each may use its own key names (dot paths work).
+  "sources": [
+    { "path": "samples/feature-flags.json", "uuidKey": "meta.guid", "descriptionKey": "details.label" }
+  ]
+}
