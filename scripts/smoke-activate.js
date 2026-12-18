@@ -39,6 +39,32 @@ fs.writeFileSync(CONFIG_FILE, `{
 `);
 let nextInput; // value returned by the mocked showInputBox
 
+/** Minimal TextEditor mock that records the decorations applied to it. */
+function makeEditor(fsPath, lines) {
+    const editor = {
+        decorations: undefined,
+        visibleRanges: [],
+        document: {
+            uri: { fsPath, scheme: 'file' },
+            lineCount: lines.length,
+            lineAt: (i) => ({
+                text: lines[i],
+                range: { end: { line: i, character: lines[i].length } },
+            }),
+        },
+        setDecorations(type, options) { this.decorations = options; },
+    };
+    return editor;
+}
+const codeEditor = makeEditor(path.join(WORKSPACE, 'app.ts'), [
+    `const auth = "${KNOWN_UUID}";`,
+    'const nothing = 42;',
+    'const unknown = "00000000-0000-4000-8000-000000000000";',
+    `pair("${DICT_UUID}", "${FLAG_UUID}", "${DICT_UUID}");`,
+]);
+const dictEditor = makeEditor(DICT_FILE, [`  "${DICT_UUID}": "Dictionary entry",`]);
+const decorationTypes = [];
+
 /* ------------------------------ vscode mock ------------------------------ */
 
 const registeredCommands = new Map();
@@ -64,6 +90,7 @@ const vscodeMock = {
             dispose() {},
         }),
         openTextDocument: async () => ({}),
+        onDidChangeTextDocument: () => disposable(),
     },
     window: {
         activeTextEditor: {
@@ -78,6 +105,14 @@ const vscodeMock = {
         },
         onDidChangeTextEditorSelection: () => disposable(),
         onDidChangeActiveTextEditor: () => disposable(),
+        onDidChangeVisibleTextEditors: () => disposable(),
+        onDidChangeTextEditorVisibleRanges: () => disposable(),
+        visibleTextEditors: [codeEditor, dictEditor],
+        createTextEditorDecorationType: (opts) => {
+            const t = { opts, dispose() {} };
+            decorationTypes.push(t);
+            return t;
+        },
         showInformationMessage: async () => undefined,
         showWarningMessage: async () => undefined,
         showErrorMessage: async () => undefined,
@@ -114,8 +149,13 @@ const vscodeMock = {
         appendMarkdown(s) { this.value += s; return this; }
     },
     Range: class {
-        constructor(a, b, c, d) { this.start = { line: a, character: b }; this.end = { line: c, character: d }; }
+        constructor(a, b, c, d) {
+            if (typeof a === 'object') { this.start = a; this.end = b; }
+            else { this.start = { line: a, character: b }; this.end = { line: c, character: d }; }
+        }
     },
+    ThemeColor: class { constructor(id) { this.id = id; } },
+    DecorationRangeBehavior: { OpenOpen: 0, ClosedClosed: 1, OpenClosed: 2, ClosedOpen: 3 },
     Hover: class {
         constructor(md, range) { this.contents = [md]; this.range = range; }
     },
@@ -147,9 +187,10 @@ setTimeout(async () => {
 
     console.log('smoke tests:');
 
-    check('all 8 commands registered', () => {
+    check('all 9 commands registered', () => {
         for (const c of ['uuidReference.lookup', 'uuidReference.browse', 'uuidReference.reload', 'uuidReference.addSource', 'uuidReference.openSettings',
-            'uuidReference.addToDictionary', 'uuidReference.openDictionary', 'uuidReference.openConfigFile']) {
+            'uuidReference.addToDictionary', 'uuidReference.openDictionary', 'uuidReference.openConfigFile',
+            'uuidReference.toggleInline']) {
             assert.ok(registeredCommands.has(c), `missing ${c}`);
         }
     });
@@ -202,6 +243,26 @@ setTimeout(async () => {
         assert.strictEqual(hover.range.start.character, line.indexOf(KNOWN_UUID));
     });
 
+    check('inline descriptions are shown at the end of lines with known UUIDs', () => {
+        assert.strictEqual(decorationTypes.length, 1, 'decoration type not created');
+        const decos = codeEditor.decorations;
+        assert.ok(Array.isArray(decos), 'no decorations applied to code editor');
+        assert.strictEqual(decos.length, 2, `expected 2 annotated lines, got ${decos.length}`);
+        assert.strictEqual(decos[0].range.start.line, 0);
+        assert.strictEqual(decos[0].range.start.character, codeEditor.document.lineAt(0).text.length);
+        assert.strictEqual(decos[0].renderOptions.after.contentText, 'Overridden by dictionary');
+        assert.strictEqual(decos[1].range.start.line, 3);
+        assert.strictEqual(
+            decos[1].renderOptions.after.contentText,
+            'Dictionary entry · Feature flag: dark-mode rollout',
+            'duplicates should be shown once, in order'
+        );
+    });
+
+    check('definition files themselves are not annotated', () => {
+        assert.deepStrictEqual(dictEditor.decorations, []);
+    });
+
     check('hover stays quiet for unknown UUID', () => {
         const unknown = '00000000-0000-4000-8000-000000000000';
         const line = `x = "${unknown}"`;
@@ -218,6 +279,7 @@ setTimeout(async () => {
     await run('browse', 'uuidReference.browse');
     await run('reload', 'uuidReference.reload');
     await run('openSettings', 'uuidReference.openSettings');
+    await run('toggleInline', 'uuidReference.toggleInline');
     await run('addSource (dialog cancelled)', 'uuidReference.addSource');
     await run('openConfigFile (existing file)', 'uuidReference.openConfigFile');
     await run('openDictionary (existing file)', 'uuidReference.openDictionary');
@@ -269,6 +331,6 @@ setTimeout(async () => {
         console.error(`\nSMOKE FAILED: ${errors.length} problem(s)`);
         process.exit(1);
     }
-    console.log('\nSMOKE OK — activation, indexing, status bar, hover and all commands work.');
+    console.log('\nSMOKE OK — activation, indexing, status bar, hover, inline descriptions and all commands work.');
     process.exit(0);
 }, 300);

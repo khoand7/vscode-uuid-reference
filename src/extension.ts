@@ -11,12 +11,16 @@ import {
     configFilePath,
     dictionaryPath,
     hoverEnabled,
+    inlineEnabled,
+    inlineMaxLength,
+    toggleInline,
     readProjectConfig,
     statusBarEnabled,
     statusBarMaxLength,
     workspaceRoot,
 } from './config';
 import { DefinitionEntry, extractEntries } from './indexer';
+import { InlineDecorator, makeDefinitionFileMatcher } from './inline';
 import {
     appendToTopLevelArray,
     appendTopLevelProperty,
@@ -264,6 +268,16 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.window.onDidChangeActiveTextEditor(updateStatusBar)
     );
 
+    /* ------------------------ Inline annotations -------------------------- */
+
+    const inline = new InlineDecorator({
+        lookup: uuid => index.get(uuid)?.description,
+        isDefinitionFile: makeDefinitionFileMatcher(() => index.watchPaths()),
+        enabled: inlineEnabled,
+        maxLength: inlineMaxLength,
+    });
+    context.subscriptions.push(inline);
+
     /* --------------------------- File watching ---------------------------- */
 
     let watcherDisposables: vscode.Disposable[] = [];
@@ -310,6 +324,7 @@ export function activate(context: vscode.ExtensionContext) {
         await index.reload();
         rebuildWatchers();
         updateStatusBar();
+        inline.refreshAll();
     };
 
     context.subscriptions.push(
@@ -544,6 +559,16 @@ export function activate(context: vscode.ExtensionContext) {
                 vscode.window.setStatusBarMessage(`$(check) ${message}`, 3000);
             }
             output.show(true);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('uuidReference.toggleInline', async () => {
+            const on = await toggleInline();
+            vscode.window.setStatusBarMessage(
+                `$(check) UUID Reference: inline descriptions ${on ? 'on' : 'off'}`,
+                2000
+            );
         })
     );
 

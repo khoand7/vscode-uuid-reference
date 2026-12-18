@@ -4,6 +4,8 @@ Turn cryptic UUIDs into human-readable descriptions. Point the extension at one 
 **JSON definition files**, tell it **which key holds the UUID** and **which key holds the
 description**, and it will:
 
+- **Inline**: known UUIDs get their description shown as **faded text at the end of the line**
+  (toggle with **“UUID Reference: Toggle Inline Descriptions”**)
 - **Hover** over any known UUID in an editor → description tooltip
 - **Select** a UUID → description appears in the **status bar** (click it for full details)
 - Run **“UUID Reference: Look Up Selected UUID”** from the command palette or the editor
@@ -30,8 +32,8 @@ The `uuidReference.sources` VS Code setting is still supported, and the guided
 
 ```bash
 npm install
-npm run package        # produces vscode-uuid-reference-0.2.0.vsix
-code --install-extension vscode-uuid-reference-0.2.0.vsix
+npm run package        # produces vscode-uuid-reference-0.3.0.vsix
+code --install-extension vscode-uuid-reference-0.3.0.vsix
 ```
 
 (In VS Code: *Extensions* view → `…` menu → *Install from VSIX…*.)
@@ -41,6 +43,19 @@ code --install-extension vscode-uuid-reference-0.2.0.vsix
 1. Open this folder in VS Code.
 2. `npm install`
 3. Press `F5` (launches an Extension Development Host with the extension loaded).
+
+---
+
+## Inline descriptions
+
+```ts
+const owner = "f47ac10b-58cc-4372-a567-0e02b2c3d479";   User Authentication Service
+notify(["9c858901-…", "6ba7b810-…"]);                    Notification Hub · Billing Service
+```
+
+The faded text uses your theme's CodeLens color. Up to 3 UUIDs are described per line;
+lines longer than 2000 characters and the definition files themselves are skipped.
+Only the visible part of each editor is decorated, so large files stay fast.
 
 ---
 
@@ -89,6 +104,8 @@ Open Settings (`Ctrl/Cmd+,`) and search for `uuidReference`:
 | --- | --- | --- | --- |
 | `uuidReference.configFile` | string | `.vscode/uuid-reference.json` | Location of the project config file |
 | `uuidReference.sources` | array | `[]` | One entry **per JSON definition file** (see below), added after the config-file sources |
+| `uuidReference.inline.enabled` | boolean | `true` | Show descriptions as faded text at the end of lines |
+| `uuidReference.inline.maxLength` | number | `50` | Truncate each inline description to N characters |
 | `uuidReference.hover.enabled` | boolean | `true` | Show description on hover |
 | `uuidReference.statusBar.enabled` | boolean | `true` | Show description of the selected UUID in the status bar |
 | `uuidReference.statusBar.maxLength` | number | `60` | Truncate status-bar description to N characters |
@@ -175,6 +192,7 @@ Non-string descriptions are JSON-stringified; entries whose key value is not a v
 | `UUID Reference: Add UUID to Dictionary…` | Adds the selected UUID (or one you type in) with a description to your personal dictionary. Also available from the editor right-click menu and from “No definition found” messages |
 | `UUID Reference: Open Dictionary File` | Opens the personal dictionary, creating it from a template if needed |
 | `UUID Reference: Open Project Config File` | Opens `.vscode/uuid-reference.json`, creating it from a template if needed |
+| `UUID Reference: Toggle Inline Descriptions` | Turns the end-of-line descriptions on/off (user setting) |
 | `UUID Reference: Reload Definition Files` | Re-reads all sources and reports counts/problems |
 | `UUID Reference: Add Definition File…` | Guided flow: pick a JSON file → enter its UUID/description keys → save it to the project config file, workspace settings or user settings |
 | `UUID Reference: Open Settings` | Jumps to the extension’s settings |
@@ -200,6 +218,8 @@ Project layout:
 src/uuid.ts       UUID regex helpers (pure)
 src/indexer.ts    JSON → entries extraction (pure, unit-tested)
 src/jsonc.ts      JSONC parsing + comment-preserving inserts (pure, unit-tested)
+src/annotate.ts   end-of-line annotation text (pure, unit-tested)
+src/inline.ts     faded end-of-line decorations (visible range only, debounced)
 src/config.ts     settings, project config file, dictionary + path resolution
 src/extension.ts  activation, hover, status bar, commands, watchers
 samples/          example definition files for all supported shapes

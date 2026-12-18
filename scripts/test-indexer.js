@@ -209,5 +209,47 @@ test('findLineOf: case-insensitive line lookup', () => {
     assert.strictEqual(findLineOf('{}', 'zzz'), -1);
 });
 
+/* --------------------------- inline annotations --------------------------- */
+
+const { buildLineAnnotation, MAX_ANNOTATED_LINE_LENGTH } = require('../out/annotate.js');
+
+console.log('\nannotate tests:');
+
+const A = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+const B = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+const C = '9c858901-8a57-4791-81fe-4c455b099bc9';
+const D = '123e4567-e89b-12d3-a456-426614174000';
+const DESCS = { [A]: 'Auth Service', [B]: 'Billing\n  Service', [C]: 'Notifications', [D]: '' };
+const lookup = u => DESCS[u.toLowerCase()];
+
+test('annotate: single known UUID', () => {
+    assert.strictEqual(buildLineAnnotation(`id = "${A}"`, lookup, { maxLength: 50 }), 'Auth Service');
+});
+
+test('annotate: none / unknown / empty description → undefined', () => {
+    assert.strictEqual(buildLineAnnotation('x = 1', lookup, { maxLength: 50 }), undefined);
+    assert.strictEqual(buildLineAnnotation('00000000-0000-4000-8000-000000000000', lookup, { maxLength: 50 }), undefined);
+    assert.strictEqual(buildLineAnnotation(D, lookup, { maxLength: 50 }), undefined);
+});
+
+test('annotate: several UUIDs, case-insensitive de-dup, whitespace collapsed', () => {
+    const line = `[${A}, ${B.toUpperCase()}, ${A}]`;
+    assert.strictEqual(buildLineAnnotation(line, lookup, { maxLength: 50 }), 'Auth Service · Billing Service');
+});
+
+test('annotate: truncation and per-line limit', () => {
+    assert.strictEqual(buildLineAnnotation(A, lookup, { maxLength: 5 }), 'Auth…');
+    const line = `${A} ${B} ${C}`;
+    assert.strictEqual(
+        buildLineAnnotation(line, lookup, { maxLength: 50, maxPerLine: 2 }),
+        'Auth Service · Billing Service (+1 more)'
+    );
+});
+
+test('annotate: very long lines are skipped', () => {
+    const line = A + ' '.repeat(MAX_ANNOTATED_LINE_LENGTH);
+    assert.strictEqual(buildLineAnnotation(line, lookup, { maxLength: 50 }), undefined);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

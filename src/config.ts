@@ -77,6 +77,22 @@ export function hoverEnabled(): boolean {
     return cfg().get<boolean>('hover.enabled', true);
 }
 
+export function inlineEnabled(): boolean {
+    return cfg().get<boolean>('inline.enabled', true);
+}
+
+export function inlineMaxLength(): number {
+    const n = cfg().get<number>('inline.maxLength', 50);
+    return Number.isFinite(n) && n >= 10 ? Math.floor(n) : 50;
+}
+
+/** Flip `uuidReference.inline.enabled` in user settings; returns the new value. */
+export async function toggleInline(): Promise<boolean> {
+    const next = !inlineEnabled();
+    await cfg().update('inline.enabled', next, vscode.ConfigurationTarget.Global);
+    return next;
+}
+
 export function statusBarEnabled(): boolean {
     return cfg().get<boolean>('statusBar.enabled', true);
 }

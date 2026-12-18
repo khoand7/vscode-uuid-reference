@@ -2,7 +2,7 @@
   "name": "vscode-uuid-reference",
   "displayName": "UUID Reference",
   "description": "Show human-readable descriptions for UUIDs from your own JSON definition files — via hover, the status bar on selection, and quick lookup commands.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "vscode-uuid-reference-local",
   "license": "MIT",
   "engines": {
@@ -54,6 +54,12 @@
         "title": "Open Project Config File",
         "category": "UUID Reference",
         "icon": "$(file-code)"
+      },
+      {
+        "command": "uuidReference.toggleInline",
+        "title": "Toggle Inline Descriptions",
+        "category": "UUID Reference",
+        "icon": "$(eye)"
       },
       {
         "command": "uuidReference.reload",
@@ -128,6 +134,17 @@
           "type": "boolean",
           "default": true,
           "description": "Show the description when hovering over a known UUID in an editor."
+        },
+        "uuidReference.inline.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the description of known UUIDs as faded text at the end of the line."
+        },
+        "uuidReference.inline.maxLength": {
+          "type": "number",
+          "default": 50,
+          "minimum": 10,
+          "description": "Maximum number of characters of each inline description (up to 3 UUIDs are described per line)."
         },
         "uuidReference.statusBar.enabled": {
           "type": "boolean",
