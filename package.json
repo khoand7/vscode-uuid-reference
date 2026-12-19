@@ -100,11 +100,11 @@
         "uuidReference.configFile": {
           "type": "string",
           "default": ".vscode/uuid-reference.json",
-          "markdownDescription": "Hand-editable project config file. It names your personal `dictionary` file (default `.vscode/uuid-dictionary.json`) and lists extra `sources`. Supports absolute paths, `~/…`, `${workspaceFolder}/…` or a workspace-relative path. Run **UUID Reference: Open Project Config File** to create it."
+          "markdownDescription": "Hand-editable project config file. It names your auto-aggregated `dictionary` file (default `.vscode/uuid-dictionary.json`) and lists `sources`. Supports absolute paths, `~/…`, `${workspaceFolder}/…` or a workspace-relative path. Run **UUID Reference: Open Project Config File** to create it."
         },
         "uuidReference.sources": {
           "type": "array",
-          "markdownDescription": "JSON files that map UUIDs to descriptions, in addition to the personal dictionary and the `sources` listed in the project config file (`uuidReference.configFile`). When the same UUID appears in several files, the dictionary wins, then the config file sources, then these — in listed order.",
+          "markdownDescription": "JSON files that map UUIDs to descriptions, aggregated together with the `sources` listed in the project config file (`uuidReference.configFile`) into the dictionary file. When the same UUID appears in several sources, the first source listed wins (config file sources before these).",
           "default": [],
           "items": {
             "type": "object",

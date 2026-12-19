@@ -251,5 +251,150 @@ test('annotate: very long lines are skipped', () => {
     assert.strictEqual(buildLineAnnotation(line, lookup, { maxLength: 50 }), undefined);
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed > 0 ? 1 : 0);
+/* ------------------------------ 3-way sync tests -------------------------- */
+
+const os = require('os');
+const { mergeDictionary, parseDictionaryObject, formatDictionary } = require('../out/sync.js');
+const { SourceCache } = require('../out/sourceCache.js');
+
+console.log('\nsync tests:');
+
+const U1 = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+const U2 = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+const U3 = '9c858901-8a57-4791-81fe-4c455b099bc9';
+const U4 = '123e4567-e89b-12d3-a456-426614174000';
+
+const toSrcMap = (pairs) =>
+    new Map(pairs.map(([u, d, sp]) => [u.toLowerCase(), { uuid: u, description: d, sourcePath: sp || '/src.json' }]));
+
+test('sync: fresh dictionary aggregates all sources', () => {
+    const res = mergeDictionary(
+        new Map(),
+        {},
+        toSrcMap([[U1, 'Auth'], [U2, 'Billing']]),
+        { fileExisted: false, hasSnapshot: false }
+    );
+    assert.strictEqual(res.changed, true);
+    assert.strictEqual(res.stats.added, 2);
+    assert.strictEqual(res.entries.get(U1).description, 'Auth');
+    assert.strictEqual(res.entries.get(U2).description, 'Billing');
+    assert.deepStrictEqual(res.nextSnapshot, { [U1]: 'Auth', [U2]: 'Billing' });
+});
+
+test('sync: source update auto-updates untouched entry, preserves user-edited entry', () => {
+    const current = parseDictionaryObject({
+        [U1]: 'Auth',          // untouched (matches snapshot)
+        [U2]: 'My Billing',    // edited by user (differs from snapshot)
+    });
+    const lastSynced = { [U1]: 'Auth', [U2]: 'Billing' };
+    const fromSources = toSrcMap([[U1, 'Auth v2'], [U2, 'Billing v2'], [U3, 'Notify']]);
+
+    const res = mergeDictionary(current, lastSynced, fromSources, { fileExisted: true, hasSnapshot: true });
+    assert.strictEqual(res.changed, true);
+    assert.strictEqual(res.entries.get(U1).description, 'Auth v2');
+    assert.strictEqual(res.entries.get(U2).description, 'My Billing');
+    assert.strictEqual(res.entries.get(U3).description, 'Notify');
+    assert.strictEqual(res.stats.updated, 1);
+    assert.strictEqual(res.stats.preserved, 1);
+    assert.strictEqual(res.stats.added, 1);
+});
+
+test('sync: source removal auto-removes untouched entry, keeps user-edited & manual entries', () => {
+    const current = parseDictionaryObject({
+        [U1]: 'Auth',          // untouched → should be removed
+        [U2]: 'My Billing',    // user edited → should be kept
+        [U4]: 'Manual note',   // added manually → should be kept
+    });
+    const lastSynced = { [U1]: 'Auth', [U2]: 'Billing' };
+    const fromSources = toSrcMap([]); // all removed from sources
+
+    const res = mergeDictionary(current, lastSynced, fromSources, { fileExisted: true, hasSnapshot: true });
+    assert.strictEqual(res.changed, true);
+    assert.strictEqual(res.entries.has(U1), false);
+    assert.strictEqual(res.entries.get(U2).description, 'My Billing');
+    assert.strictEqual(res.entries.get(U4).description, 'Manual note');
+    assert.strictEqual(res.stats.removed, 1);
+    assert.strictEqual(res.stats.preserved, 2);
+});
+
+test('sync: respects manual deletion when file is non-empty, repopulates when file deleted', () => {
+    const current = parseDictionaryObject({ [U2]: 'Billing' }); // user deleted U1
+    const lastSynced = { [U1]: 'Auth', [U2]: 'Billing' };
+    const fromSources = toSrcMap([[U1, 'Auth'], [U2, 'Billing']]);
+
+    const kept = mergeDictionary(current, lastSynced, fromSources, { fileExisted: true, hasSnapshot: true });
+    assert.strictEqual(kept.entries.has(U1), false);
+    assert.strictEqual(kept.changed, false);
+
+    const regen = mergeDictionary(new Map(), lastSynced, fromSources, { fileExisted: false, hasSnapshot: true });
+    assert.strictEqual(regen.entries.has(U1), true);
+    assert.strictEqual(regen.entries.has(U2), true);
+    assert.strictEqual(regen.changed, true);
+});
+
+test('sync: formatDictionary preserves leading header comments', () => {
+    const existing = '// My custom header\n{\n  "a": "b"\n}\n';
+    const out = formatDictionary(parseDictionaryObject({ [U1]: 'Auth' }), existing);
+    assert.ok(out.startsWith('// My custom header\n{'));
+    assert.deepStrictEqual(parseJsonc(out).value, { [U1]: 'Auth' });
+});
+
+/* ---------------------------- SourceCache tests --------------------------- */
+
+const asyncTests = [];
+function asyncTest(name, fn) {
+    asyncTests.push({ name, fn });
+}
+
+asyncTest('sourceCache: hits cache on unchanged file and reloads on content change', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uuid-ref-cache-'));
+    const file = path.join(dir, 'src.json');
+    try {
+        fs.writeFileSync(file, JSON.stringify({ [U1]: 'v1' }));
+        const cache = new SourceCache(10);
+
+        const r1 = await cache.load(file, 'id', 'description');
+        assert.strictEqual(r1.fromCache, false);
+        assert.strictEqual(r1.changed, true);
+        assert.strictEqual(r1.entries[0].description, 'v1');
+
+        // Second load without changes → fast-path stat cache hit.
+        const r2 = await cache.load(file, 'id', 'description');
+        assert.strictEqual(r2.fromCache, true);
+        assert.strictEqual(r2.changed, false);
+
+        // Rewrite identical content with bumped mtime → hash cache hit.
+        const future = new Date(Date.now() + 5000);
+        fs.utimesSync(file, future, future);
+        const r3 = await cache.load(file, 'id', 'description');
+        assert.strictEqual(r3.fromCache, true);
+        assert.strictEqual(r3.changed, false);
+
+        // Real content change → reloads and parses.
+        fs.writeFileSync(file, JSON.stringify({ [U1]: 'v2' }));
+        const r4 = await cache.load(file, 'id', 'description');
+        assert.strictEqual(r4.fromCache, false);
+        assert.strictEqual(r4.changed, true);
+        assert.strictEqual(r4.entries[0].description, 'v2');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+(async () => {
+    console.log('\nsourceCache tests:');
+    for (const t of asyncTests) {
+        try {
+            await t.fn();
+            passed++;
+            console.log(`  ✓ ${t.name}`);
+        } catch (err) {
+            failed++;
+            console.error(`  ✗ ${t.name}`);
+            console.error(`      ${err.message}`);
+        }
+    }
+    console.log(`\n${passed} passed, ${failed} failed`);
+    process.exit(failed > 0 ? 1 : 0);
+})();
+

@@ -19,7 +19,7 @@ import {
     statusBarMaxLength,
     workspaceRoot,
 } from './config';
-import { DefinitionEntry, extractEntries } from './indexer';
+import { DefinitionEntry } from './indexer';
 import { InlineDecorator, makeDefinitionFileMatcher } from './inline';
 import {
     appendToTopLevelArray,
@@ -28,28 +28,39 @@ import {
     inlineObjectJson,
     parseJsonc,
 } from './jsonc';
+import { SourceCache, sha256 } from './sourceCache';
+import {
+    DictEntry,
+    SourceEntry,
+    SyncSnapshot,
+    formatDictionary,
+    mergeDictionary,
+    parseDictionaryObject,
+} from './sync';
 import { UUID_PATTERN, firstUuidIn, isUuid } from './uuid';
+import { LayeredWatcher } from './watcher';
+
+const SNAPSHOT_STATE_KEY = 'uuidReference.syncSnapshot';
 
 const CONFIG_TEMPLATE = (dictionary: string): string => `{
   // UUID Reference project configuration. Comments and trailing commas are allowed.
   // Paths may be absolute, ~/..., \${workspaceFolder}/... or relative to the workspace folder.
 
-  // Personal dictionary: a plain "UUID": "description" map you can edit by hand.
-  // It has the highest priority when a UUID is defined in several files.
+  // Auto-aggregated dictionary: all entries from "sources" are synced here as a plain
+  // "UUID": "description" map. You can edit, add, or remove entries by hand — manual edits
+  // are preserved when sources update.
   "dictionary": ${JSON.stringify(dictionary)},
 
-  // More definition files. Each may use its own key names (dot paths like "meta.id" work).
+  // Definition files to aggregate. Each may use its own key names (dot paths like "meta.id" work).
   "sources": [
     // { "path": "data/services.json", "uuidKey": "id", "descriptionKey": "description" }
   ]
 }
 `;
 
-const DICTIONARY_TEMPLATE = `{
-  // Personal UUID dictionary: one "UUID": "description" pair per line.
-  // Comments and trailing commas are allowed; changes are picked up automatically.
-  // Example:
-  // "f47ac10b-58cc-4372-a567-0e02b2c3d479": "User Authentication Service"
+const DICTIONARY_TEMPLATE = `// Auto-aggregated UUID dictionary from your configured sources.
+// You can edit, add, or remove entries by hand — your manual edits are preserved when sources update.
+{
 }
 `;
 
@@ -82,94 +93,268 @@ function toWorkspaceRelative(file: string): string {
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Index: loads all configured JSON sources into one lookup map              */
+/*  Index: incrementally loads sources, 3-way syncs the dictionary file,      */
+/*  and serves lookups from the merged dictionary.                            */
 /* -------------------------------------------------------------------------- */
+
+function isSamePath(a: string, b: string): boolean {
+    const na = path.normalize(a);
+    const nb = path.normalize(b);
+    return process.platform === 'linux' ? na === nb : na.toLowerCase() === nb.toLowerCase();
+}
+
+function isDocumentDirty(filePath: string): boolean {
+    return (vscode.workspace.textDocuments ?? []).some(
+        d => d.isDirty && d.uri.fsPath && isSamePath(d.uri.fsPath, filePath)
+    );
+}
+
+function entriesEqual(
+    a: Map<string, DefinitionEntry>,
+    b: Map<string, DefinitionEntry>
+): boolean {
+    if (a.size !== b.size) {
+        return false;
+    }
+    for (const [k, va] of a) {
+        const vb = b.get(k);
+        if (!vb || vb.description !== va.description || vb.sourcePath !== va.sourcePath) {
+            return false;
+        }
+    }
+    return true;
+}
 
 class UuidIndex {
     private entries = new Map<string, DefinitionEntry>();
     private warnings: string[] = [];
     private watched: string[] = [];
+    private currentDictPath: string | undefined;
+    private readonly sourceCache = new SourceCache();
     private loaded = false;
-    private loading: Promise<void> | undefined;
+    private loading: Promise<boolean> | undefined;
+    private fallbackSnapshot: SyncSnapshot | undefined;
 
-    constructor(private readonly output: vscode.OutputChannel) {}
+    constructor(
+        private readonly output: vscode.OutputChannel,
+        private readonly state: vscode.Memento | undefined,
+        private readonly onDictionaryWritten: (filePath: string, hash: string) => void,
+        private readonly isSelfWrite: (filePath: string, hash: string) => boolean
+    ) {}
 
     /** Loads the index once; safe to call from hot paths (hover, selection). */
-    ensureLoaded(): Promise<void> {
+    ensureLoaded(): Promise<boolean> {
         if (!this.loaded) {
             return this.reload();
         }
-        return this.loading ?? Promise.resolve();
+        return this.loading ?? Promise.resolve(false);
     }
 
-    /** (Re)reads every configured source file and rebuilds the lookup map. */
-    async reload(): Promise<void> {
+    /**
+     * Incrementally reload changed sources, 3-way merge into the dictionary
+     * file, and update the lookup map. Returns true when entries changed.
+     */
+    async reload(opts?: { force?: boolean; changedPaths?: string[] }): Promise<boolean> {
+        if (opts?.force) {
+            this.sourceCache.clear();
+        } else if (opts?.changedPaths) {
+            for (const p of opts.changedPaths) {
+                this.sourceCache.invalidate(p);
+            }
+        }
         if (!this.loading) {
-            this.loading = this.reloadInternal().finally(() => {
+            this.loading = this.reloadInternal(Boolean(opts?.force)).finally(() => {
                 this.loading = undefined;
             });
         }
         return this.loading;
     }
 
-    private async reloadInternal(): Promise<void> {
+    private getSnapshot(): SyncSnapshot | undefined {
+        if (this.state) {
+            return this.state.get<SyncSnapshot>(SNAPSHOT_STATE_KEY);
+        }
+        return this.fallbackSnapshot;
+    }
+
+    private async saveSnapshot(snapshot: SyncSnapshot): Promise<void> {
+        this.fallbackSnapshot = snapshot;
+        if (this.state) {
+            await this.state.update(SNAPSHOT_STATE_KEY, snapshot);
+        }
+    }
+
+    private async reloadInternal(force: boolean): Promise<boolean> {
         this.loaded = true;
-        const next = new Map<string, DefinitionEntry>();
         const warnings: string[] = [];
-        let fileCount = 0;
 
         const collected = await collectSources();
         warnings.push(...collected.warnings);
         this.watched = collected.watchPaths;
+        this.currentDictPath = collected.dictionaryPath;
+        this.sourceCache.prune(collected.sources.map(s => s.resolvedPath));
+
+        // 1. Incrementally load all configured sources (unchanged files hit cache).
+        const fromSources = new Map<string, SourceEntry>();
+        let loadedCount = 0;
+        let cachedCount = 0;
 
         for (const src of collected.sources) {
-            const resolved = src.resolvedPath;
-
-            let text: string;
-            try {
-                text = await fs.promises.readFile(resolved, 'utf8');
-            } catch (err) {
-                if (!(src.optional && (err as NodeJS.ErrnoException).code === 'ENOENT')) {
-                    warnings.push(`Cannot read ${resolved}: ${(err as Error).message}`);
-                }
+            const res = await this.sourceCache.load(
+                src.resolvedPath,
+                src.uuidKey,
+                src.descriptionKey,
+                force
+            );
+            if (res.warning) {
+                warnings.push(res.warning);
                 continue;
             }
-
-            let root: unknown;
-            try {
-                root = parseJsonc(text).value;
-            } catch (err) {
-                warnings.push(`Invalid JSON in ${resolved}: ${(err as Error).message}`);
-                continue;
+            if (res.fromCache) {
+                cachedCount++;
+            } else {
+                loadedCount++;
             }
-
-            fileCount++;
-            const extracted = extractEntries(root, {
-                uuidKey: src.uuidKey,
-                descriptionKey: src.descriptionKey,
-                sourcePath: resolved,
-            });
 
             let duplicates = 0;
-            for (const entry of extracted) {
-                if (next.has(entry.normalizedUuid)) {
+            for (const entry of res.entries) {
+                if (fromSources.has(entry.normalizedUuid)) {
                     duplicates++; // first source wins
                     continue;
                 }
-                next.set(entry.normalizedUuid, entry);
+                fromSources.set(entry.normalizedUuid, {
+                    uuid: entry.uuid,
+                    description: entry.description,
+                    sourcePath: entry.sourcePath,
+                });
             }
-            this.output.appendLine(
-                `Loaded ${extracted.length} definition(s) from ${resolved} [${src.origin}]` +
-                    (duplicates ? ` — skipped ${duplicates} duplicate UUID(s)` : '')
-            );
+            if (res.changed) {
+                this.output.appendLine(
+                    `Loaded ${res.entries.length} definition(s) from ${src.resolvedPath} [${src.origin}]` +
+                        (duplicates ? ` — skipped ${duplicates} duplicate UUID(s)` : '')
+                );
+            }
         }
 
+        // 2. Sync with the aggregated dictionary file (if a path is resolvable).
+        const next = new Map<string, DefinitionEntry>();
+        const dictPath = collected.dictionaryPath;
+
+        if (dictPath) {
+            let fileExisted = false;
+            let existingText: string | undefined;
+            let currentDict = new Map<string, DictEntry>();
+            let dictReadable = true;
+
+            try {
+                existingText = await fs.promises.readFile(dictPath, 'utf8');
+                fileExisted = true;
+                const parsed = parseJsonc(existingText).value;
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    warnings.push(`Dictionary file ${dictPath} must contain a JSON object.`);
+                    dictReadable = false;
+                } else {
+                    currentDict = parseDictionaryObject(parsed);
+                }
+            } catch (err) {
+                if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+                    warnings.push(`Cannot read dictionary ${dictPath}: ${(err as Error).message}`);
+                    dictReadable = false;
+                }
+            }
+
+            if (dictReadable) {
+                const prevSnapshot = this.getSnapshot();
+                const merged = mergeDictionary(
+                    currentDict,
+                    prevSnapshot ?? {},
+                    fromSources,
+                    { fileExisted, hasSnapshot: prevSnapshot !== undefined }
+                );
+
+                // Write back only when the 3-way merge actually changed the dictionary.
+                if (merged.changed) {
+                    if (isDocumentDirty(dictPath)) {
+                        warnings.push(
+                            `Skipped auto-updating ${path.basename(dictPath)} because it has unsaved edits.`
+                        );
+                    } else {
+                        try {
+                            const formatted = formatDictionary(merged.entries, existingText);
+                            const hash = sha256(formatted);
+                            this.onDictionaryWritten(dictPath, hash);
+                            await fs.promises.mkdir(path.dirname(dictPath), { recursive: true });
+                            await fs.promises.writeFile(dictPath, formatted, 'utf8');
+                            this.output.appendLine(
+                                `Synced dictionary ${dictPath} (+${merged.stats.added} ~${merged.stats.updated} -${merged.stats.removed}, ${merged.stats.preserved} preserved).`
+                            );
+                        } catch (err) {
+                            warnings.push(
+                                `Cannot write dictionary ${dictPath}: ${(err as Error).message}`
+                            );
+                        }
+                    }
+                }
+
+                await this.saveSnapshot(merged.nextSnapshot);
+
+                for (const [norm, entry] of merged.entries) {
+                    const src = fromSources.get(norm);
+                    next.set(norm, {
+                        uuid: entry.uuid,
+                        normalizedUuid: norm,
+                        description: entry.description,
+                        sourcePath: src ? src.sourcePath : dictPath,
+                    });
+                }
+            } else {
+                // Dictionary unreadable — still serve definitions from sources so editor keeps working.
+                for (const [norm, src] of fromSources) {
+                    next.set(norm, {
+                        uuid: src.uuid,
+                        normalizedUuid: norm,
+                        description: src.description,
+                        sourcePath: src.sourcePath,
+                    });
+                }
+            }
+        } else {
+            // No workspace / dictionary path — serve directly from sources in memory.
+            for (const [norm, src] of fromSources) {
+                next.set(norm, {
+                    uuid: src.uuid,
+                    normalizedUuid: norm,
+                    description: src.description,
+                    sourcePath: src.sourcePath,
+                });
+            }
+        }
+
+        const changed = !entriesEqual(this.entries, next);
         this.entries = next;
         this.warnings = warnings;
         for (const w of warnings) {
             this.output.appendLine(`WARNING: ${w}`);
         }
-        this.output.appendLine(`Index ready: ${next.size} UUID(s) from ${fileCount} file(s).`);
+        if (changed || loadedCount > 0 || force) {
+            this.output.appendLine(
+                `Index ready: ${next.size} UUID(s) (${loadedCount} parsed, ${cachedCount} cached).`
+            );
+        }
+        return changed;
+    }
+
+    /** Check whether a change event on `filePath` was caused by our own dictionary write. */
+    async shouldIgnoreSelfWrite(filePath: string): Promise<boolean> {
+        if (!this.currentDictPath || !isSamePath(filePath, this.currentDictPath)) {
+            return false;
+        }
+        try {
+            const text = await fs.promises.readFile(filePath, 'utf8');
+            return this.isSelfWrite(filePath, sha256(text));
+        } catch {
+            return false;
+        }
     }
 
     get(uuid: string): DefinitionEntry | undefined {
@@ -184,7 +369,12 @@ class UuidIndex {
         return [...this.warnings];
     }
 
-    /** Files to watch for changes (sources + project config file). */
+    /** Resolved path of the auto-aggregated dictionary file, if any. */
+    getDictionaryPath(): string | undefined {
+        return this.currentDictPath;
+    }
+
+    /** Files to watch for changes (sources + dictionary + project config file). */
     watchPaths(): string[] {
         return [...this.watched];
     }
@@ -212,8 +402,15 @@ function truncate(text: string, max: number): string {
 
 export function activate(context: vscode.ExtensionContext) {
     const output = vscode.window.createOutputChannel('UUID Reference');
-    const index = new UuidIndex(output);
     context.subscriptions.push(output);
+
+    let watcher: LayeredWatcher;
+    const index = new UuidIndex(
+        output,
+        context.workspaceState,
+        (filePath, hash) => watcher.markWritten(filePath, hash),
+        (filePath, hash) => watcher.isSelfWrite(filePath, hash)
+    );
 
     /* ----------------------------- Status bar ----------------------------- */
 
@@ -280,52 +477,44 @@ export function activate(context: vscode.ExtensionContext) {
 
     /* --------------------------- File watching ---------------------------- */
 
-    let watcherDisposables: vscode.Disposable[] = [];
-    context.subscriptions.push({ dispose: () => watcherDisposables.forEach(d => d.dispose()) });
-
-    const rebuildWatchers = (): void => {
-        watcherDisposables.forEach(d => d.dispose());
-        watcherDisposables = [];
-
-        const dirToNames = new Map<string, Set<string>>();
-        for (const resolved of index.watchPaths()) {
-            const dir = path.dirname(resolved);
-            if (!dirToNames.has(dir)) {
-                dirToNames.set(dir, new Set());
-            }
-            dirToNames.get(dir)!.add(path.basename(resolved));
-        }
-
-        dirToNames.forEach((names, dir) => {
-            const nameList = [...names];
-            const pattern = nameList.length === 1 ? nameList[0] : `{${nameList.join(',')}}`;
-            try {
-                const watcher = vscode.workspace.createFileSystemWatcher(
-                    new vscode.RelativePattern(vscode.Uri.file(dir), pattern)
-                );
-                const onFileEvent = () => {
-                    // Reload everything: the project config file may have changed the source list.
-                    void refresh();
-                };
-                watcherDisposables.push(
-                    watcher,
-                    watcher.onDidChange(onFileEvent),
-                    watcher.onDidCreate(onFileEvent),
-                    watcher.onDidDelete(onFileEvent)
-                );
-            } catch {
-                // watching is best-effort (e.g. unsupported path); reload command still works
-            }
+    const refresh = async (opts?: {
+        force?: boolean;
+        changedPaths?: string[];
+        onlyIfChanged?: boolean;
+    }): Promise<void> => {
+        const changed = await index.reload({
+            force: opts?.force,
+            changedPaths: opts?.changedPaths,
         });
+        watcher.watch(index.watchPaths());
+        if (changed || !opts?.onlyIfChanged) {
+            updateStatusBar();
+            inline.refreshAll();
+        }
     };
 
-    /** Reload all definitions, re-create file watchers and refresh the status bar. */
-    const refresh = async (): Promise<void> => {
-        await index.reload();
-        rebuildWatchers();
-        updateStatusBar();
-        inline.refreshAll();
-    };
+    watcher = new LayeredWatcher(
+        changedPaths => {
+            void (async () => {
+                // Skip events caused by our own write to the aggregated dictionary.
+                const meaningful: string[] = [];
+                for (const p of changedPaths) {
+                    if (!(await index.shouldIgnoreSelfWrite(p))) {
+                        meaningful.push(p);
+                    }
+                }
+                if (meaningful.length === 0) {
+                    return;
+                }
+                await refresh({ changedPaths: meaningful, onlyIfChanged: true });
+            })();
+        },
+        () => {
+            // Window regained focus: cheap stat-based check catches external updates (e.g. git pull).
+            void refresh({ onlyIfChanged: true });
+        }
+    );
+    context.subscriptions.push(watcher);
 
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(e => {
@@ -397,18 +586,25 @@ export function activate(context: vscode.ExtensionContext) {
         }
     };
 
-    /** Details QuickPick for a single entry (copy description / UUID, open file). */
+    /** Details QuickPick for a single entry (copy description / UUID, open dictionary / source). */
     const showEntryDetails = (entry: DefinitionEntry): void => {
         const qp = vscode.window.createQuickPick();
         qp.title = entry.uuid;
         qp.placeholder = collapseWhitespace(entry.description) || '(no description)';
         qp.matchOnDescription = false;
         qp.matchOnDetail = false;
-        qp.items = [
+        const dictPath = index.getDictionaryPath();
+        const items: vscode.QuickPickItem[] = [
             { label: '$(copy) Copy description', detail: collapseWhitespace(entry.description) || '(empty)' },
             { label: '$(copy) Copy UUID', detail: entry.uuid },
-            { label: '$(file) Open source file', detail: entry.sourcePath },
         ];
+        if (dictPath) {
+            items.push({ label: '$(book) Edit in dictionary', detail: dictPath });
+        }
+        if (!dictPath || !isSamePath(entry.sourcePath, dictPath)) {
+            items.push({ label: '$(file) Open source file', detail: entry.sourcePath });
+        }
+        qp.items = items;
         qp.onDidAccept(async () => {
             const item = qp.selectedItems[0];
             qp.hide();
@@ -421,6 +617,8 @@ export function activate(context: vscode.ExtensionContext) {
             } else if (item.label.includes('Copy UUID')) {
                 await vscode.env.clipboard.writeText(entry.uuid);
                 vscode.window.setStatusBarMessage('$(check) UUID copied', 2000);
+            } else if (item.label.includes('Edit in dictionary') && dictPath) {
+                await openFileAt(dictPath, entry.uuid);
             } else if (item.label.includes('Open source file')) {
                 await openFileAt(entry.sourcePath, entry.uuid);
             }
@@ -543,7 +741,7 @@ export function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(
         vscode.commands.registerCommand('uuidReference.reload', async () => {
-            await refresh();
+            await refresh({ force: true });
 
             const message = `UUID Reference: ${index.size()} definition(s) loaded.`;
             const warnings = index.getWarnings();
@@ -771,9 +969,9 @@ export function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            // 2. Already in the dictionary? Then just open it there.
+            // 2. Already in the dictionary? Then just open it there for editing.
             const existing = index.get(uuid);
-            if (existing && path.normalize(existing.sourcePath) === path.normalize(file)) {
+            if (existing) {
                 const pick = await vscode.window.showInformationMessage(
                     `${uuid} is already in your dictionary: “${truncate(collapseWhitespace(existing.description), 60)}”`,
                     'Edit in Dictionary'
@@ -787,10 +985,8 @@ export function activate(context: vscode.ExtensionContext) {
             // 3. Description.
             const description = await vscode.window.showInputBox({
                 title: `Add to Dictionary — ${uuid}`,
-                prompt: existing
-                    ? `Currently defined in ${path.basename(existing.sourcePath)}; your dictionary entry will take priority.`
-                    : 'Description for this UUID',
-                value: existing?.description ?? '',
+                prompt: 'Description for this UUID',
+                value: '',
                 validateInput: v => (v.trim() ? undefined : 'Description cannot be empty'),
             });
             if (description === undefined) {
@@ -798,10 +994,7 @@ export function activate(context: vscode.ExtensionContext) {
             }
 
             // 4. Write it (comment-preserving textual insert).
-            const openDoc = (vscode.workspace.textDocuments ?? []).find(
-                d => d.uri.fsPath && path.normalize(d.uri.fsPath) === path.normalize(file)
-            );
-            if (openDoc?.isDirty) {
+            if (isDocumentDirty(file)) {
                 void vscode.window.showWarningMessage(
                     'UUID Reference: the dictionary has unsaved changes. Save it first, then try again.'
                 );
@@ -811,6 +1004,7 @@ export function activate(context: vscode.ExtensionContext) {
                 await createIfMissing(file, DICTIONARY_TEMPLATE);
                 const text = await fs.promises.readFile(file, 'utf8');
                 const updated = appendTopLevelProperty(text, uuid, JSON.stringify(description.trim()));
+                watcher.markWritten(file, sha256(updated));
                 await fs.promises.writeFile(file, updated, 'utf8');
             } catch (err) {
                 void vscode.window.showErrorMessage(

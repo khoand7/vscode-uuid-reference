@@ -1,14 +1,14 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "UUID Reference project config",
-  "description": "Lists the personal UUID dictionary and extra definition files for the UUID Reference extension.",
+  "description": "Lists the auto-aggregated UUID dictionary and definition sources for the UUID Reference extension.",
   "type": "object",
   "properties": {
     "$schema": { "type": "string" },
     "dictionary": {
       "type": "string",
       "default": ".vscode/uuid-dictionary.json",
-      "markdownDescription": "Personal dictionary: a plain `\"UUID\": \"description\"` map you can edit by hand. Highest priority when a UUID is defined more than once. Absolute, `~/…`, `${workspaceFolder}/…` or workspace-relative path."
+      "markdownDescription": "Auto-aggregated dictionary file: all entries from `sources` are synced here as a plain `\"UUID\": \"description\"` map. Manual edits are preserved across source updates. Absolute, `~/…`, `${workspaceFolder}/…` or workspace-relative path."
     },
     "sources": {
       "type": "array",

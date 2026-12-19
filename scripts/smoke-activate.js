@@ -24,15 +24,19 @@ const WORKSPACE = fs.mkdtempSync(path.join(os.tmpdir(), 'uuid-ref-smoke-'));
 fs.mkdirSync(path.join(WORKSPACE, '.vscode'));
 const DICT_FILE = path.join(WORKSPACE, '.vscode', 'uuid-dictionary.json');
 const CONFIG_FILE = path.join(WORKSPACE, '.vscode', 'uuid-reference.json');
-fs.writeFileSync(DICT_FILE, `{
-  // my personal notes
+const DYNAMIC_SRC = path.join(WORKSPACE, 'dynamic-source.json');
+const DYN_UUID = '99999999-1111-4222-8333-444444444444';
+fs.writeFileSync(DYNAMIC_SRC, JSON.stringify({ [DYN_UUID]: 'Dynamic v1' }, null, 2));
+fs.writeFileSync(DICT_FILE, `// my personal notes
+{
   "${DICT_UUID}": "Dictionary entry",
-  "${KNOWN_UUID}": "Overridden by dictionary", // dictionary wins
+  "${KNOWN_UUID}": "Overridden by dictionary"
 }
 `);
 fs.writeFileSync(CONFIG_FILE, `{
   // project config
   "sources": [
+    { "path": "dynamic-source.json" },
     { "path": ${JSON.stringify(path.join(__dirname, '..', 'samples', 'feature-flags.json'))}, "uuidKey": "meta.guid", "descriptionKey": "details.label" },
   ],
 }
@@ -91,6 +95,7 @@ const vscodeMock = {
         }),
         openTextDocument: async () => ({}),
         onDidChangeTextDocument: () => disposable(),
+        onDidSaveTextDocument: () => disposable(),
     },
     window: {
         activeTextEditor: {
@@ -107,6 +112,7 @@ const vscodeMock = {
         onDidChangeActiveTextEditor: () => disposable(),
         onDidChangeVisibleTextEditors: () => disposable(),
         onDidChangeTextEditorVisibleRanges: () => disposable(),
+        onDidChangeWindowState: () => disposable(),
         visibleTextEditors: [codeEditor, dictEditor],
         createTextEditorDecorationType: (opts) => {
             const t = { opts, dispose() {} };
@@ -176,7 +182,14 @@ Module._load = function (request) {
 /* --------------------------------- run ----------------------------------- */
 
 const ext = require('../out/extension.js');
-const api = ext.activate({ subscriptions: [] });
+const mockState = new Map();
+const api = ext.activate({
+    subscriptions: [],
+    workspaceState: {
+        get: (k) => mockState.get(k),
+        update: async (k, v) => { mockState.set(k, v); },
+    },
+});
 
 setTimeout(async () => {
     const errors = [];
@@ -201,7 +214,7 @@ setTimeout(async () => {
         const entry = api.lookup(KNOWN_UUID);
         assert.ok(entry, 'known UUID not found in index');
         assert.strictEqual(entry.description, 'Overridden by dictionary', 'dictionary should take priority');
-        assert.strictEqual(entry.sourcePath, DICT_FILE);
+        assert.strictEqual(entry.sourcePath, SAMPLE_FILE);
     });
 
     check('personal dictionary (JSONC with comments) is loaded', () => {
@@ -218,6 +231,20 @@ setTimeout(async () => {
 
     check('settings sources still load alongside the config file', () => {
         assert.ok(api.lookup('6ba7b810-9dad-11d1-80b4-00c04fd430c8'), 'settings source UUID not found');
+    });
+
+    check('dictionary file was auto-aggregated from all sources while keeping manual edits', () => {
+        const { parseJsonc } = require('../out/jsonc.js');
+        const onDisk = parseJsonc(fs.readFileSync(DICT_FILE, 'utf8')).value;
+        assert.strictEqual(onDisk[DICT_UUID], 'Dictionary entry', 'manual entry missing');
+        assert.strictEqual(onDisk[KNOWN_UUID], 'Overridden by dictionary', 'user edit was overwritten');
+        assert.strictEqual(onDisk[FLAG_UUID], 'Feature flag: dark-mode rollout', 'config source not aggregated');
+        assert.strictEqual(onDisk[DYN_UUID], 'Dynamic v1', 'dynamic source not aggregated');
+        assert.strictEqual(
+            onDisk['6ba7b810-9dad-11d1-80b4-00c04fd430c8'],
+            'Billing Service — invoices, payments and refunds',
+            'settings source not aggregated'
+        );
     });
 
     check('case-insensitive lookup works', () => {
@@ -299,6 +326,26 @@ setTimeout(async () => {
         console.error(`  ✗ command "addToDictionary" failed: ${e.message}`);
     }
     nextInput = undefined;
+
+    // Source update & removal: untouched entry auto-updates then auto-removes; user edit stays intact.
+    try {
+        const { parseJsonc } = require('../out/jsonc.js');
+        fs.writeFileSync(DYNAMIC_SRC, JSON.stringify({ [DYN_UUID]: 'Dynamic v2' }, null, 2));
+        await api.reload();
+        let onDisk = parseJsonc(fs.readFileSync(DICT_FILE, 'utf8')).value;
+        assert.strictEqual(onDisk[DYN_UUID], 'Dynamic v2', 'untouched entry did not auto-update');
+        assert.strictEqual(onDisk[KNOWN_UUID], 'Overridden by dictionary', 'user edit lost on source update');
+
+        fs.writeFileSync(DYNAMIC_SRC, JSON.stringify({}, null, 2));
+        await api.reload();
+        onDisk = parseJsonc(fs.readFileSync(DICT_FILE, 'utf8')).value;
+        assert.strictEqual(onDisk[DYN_UUID], undefined, 'untouched entry was not auto-removed');
+        assert.strictEqual(onDisk[DICT_UUID], 'Dictionary entry', 'manual entry was wrongly removed');
+        console.log('  ✓ 3-way sync auto-updates/removes untouched entries and preserves user edits');
+    } catch (e) {
+        errors.push('3-way sync live');
+        console.error(`  ✗ 3-way sync live failed: ${e.message}`);
+    }
 
     // openDictionary creates a missing dictionary from the template.
     try {

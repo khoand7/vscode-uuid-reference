@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "UUID Reference personal dictionary",
-  "description": "A map of UUID → description used by the UUID Reference extension.",
+  "title": "UUID Reference dictionary",
+  "description": "Auto-aggregated and hand-editable map of UUID → description used by the UUID Reference extension.",
   "type": "object",
   "properties": {
     "$schema": { "type": "string" }

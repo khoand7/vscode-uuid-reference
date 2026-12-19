@@ -1,14 +1,9 @@
 /**
  * Reads the extension's configuration and resolves source file paths.
  *
- * Definitions are collected from three places, in priority order (first wins
- * when the same UUID is defined more than once):
- *
- *  1. The personal dictionary  — `.vscode/uuid-dictionary.json` by default, a
- *     plain `"UUID": "description"` map meant to be edited by hand.
- *  2. The project config file  — `.vscode/uuid-reference.json` by default,
- *     whose `sources` array lists more definition files.
- *  3. The `uuidReference.sources` VS Code setting (kept for compatibility).
+ * All configured `sources` (from `.vscode/uuid-reference.json` and the
+ * `uuidReference.sources` VS Code setting) are automatically aggregated into
+ * one hand-editable dictionary file (`.vscode/uuid-dictionary.json` by default).
  */
 
 import * as fs from 'fs';
@@ -35,7 +30,7 @@ export interface ProjectConfig {
     sources?: SourceConfig[];
 }
 
-export type SourceOrigin = 'dictionary' | 'configFile' | 'settings';
+export type SourceOrigin = 'configFile' | 'settings';
 
 export interface ResolvedSource {
     /** Absolute path of the definition file. */
@@ -43,8 +38,6 @@ export interface ResolvedSource {
     uuidKey: string;
     descriptionKey: string;
     origin: SourceOrigin;
-    /** When true a missing file is not reported as a problem. */
-    optional: boolean;
 }
 
 export const DEFAULT_UUID_KEY = 'id';
@@ -218,33 +211,34 @@ function toResolved(src: SourceConfig, origin: SourceOrigin, warnings: string[])
         uuidKey: (src.uuidKey ?? '').trim() || DEFAULT_UUID_KEY,
         descriptionKey: (src.descriptionKey ?? '').trim() || DEFAULT_DESCRIPTION_KEY,
         origin,
-        optional: false,
     };
 }
 
 export interface CollectedSources {
+    /** Configured definition sources (config file first, then settings), de-duplicated. */
     sources: ResolvedSource[];
+    /** Absolute path of the auto-aggregated dictionary file, if resolvable. */
+    dictionaryPath?: string;
+    /** Absolute path of the project config file, if resolvable. */
+    configFilePath?: string;
     warnings: string[];
-    /** Files worth watching (config file + every source), even if they don't exist yet. */
+    /** All files to watch (sources + dictionary + config file). */
     watchPaths: string[];
+}
+
+function pathKey(p: string): string {
+    const n = path.normalize(p);
+    return process.platform === 'linux' ? n : n.toLowerCase();
 }
 
 /** All definition sources in priority order, de-duplicated by resolved path. */
 export async function collectSources(): Promise<CollectedSources> {
     const project = await readProjectConfig();
     const warnings = [...project.warnings];
+    const dict = dictionaryPath(project.config);
+    const dictKey = dict ? pathKey(dict) : undefined;
     const list: ResolvedSource[] = [];
 
-    const dict = dictionaryPath(project.config);
-    if (dict) {
-        list.push({
-            resolvedPath: dict,
-            uuidKey: DEFAULT_UUID_KEY,
-            descriptionKey: DEFAULT_DESCRIPTION_KEY,
-            origin: 'dictionary',
-            optional: true, // created on demand; a missing dictionary is not a problem
-        });
-    }
     for (const src of project.config.sources ?? []) {
         const r = toResolved(src, 'configFile', warnings);
         if (r) {
@@ -260,19 +254,26 @@ export async function collectSources(): Promise<CollectedSources> {
 
     const seen = new Set<string>();
     const sources = list.filter(s => {
-        const key = process.platform === 'win32' || process.platform === 'darwin'
-            ? s.resolvedPath.toLowerCase()
-            : s.resolvedPath;
-        if (seen.has(key)) {
-            return false;
+        const key = pathKey(s.resolvedPath);
+        if (key === dictKey || seen.has(key)) {
+            return false; // avoid self-feeding the dictionary or duplicate sources
         }
         seen.add(key);
         return true;
     });
 
     const watchPaths = sources.map(s => s.resolvedPath);
+    if (dict) {
+        watchPaths.push(dict);
+    }
     if (project.path) {
         watchPaths.push(project.path);
     }
-    return { sources, warnings, watchPaths };
+    return {
+        sources,
+        dictionaryPath: dict,
+        configFilePath: project.path,
+        warnings,
+        watchPaths,
+    };
 }

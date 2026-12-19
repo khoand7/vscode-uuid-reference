@@ -11,13 +11,15 @@ description**, and it will:
 - Run **“UUID Reference: Look Up Selected UUID”** from the command palette or the editor
   right-click menu → QuickPick with *Copy description*, *Copy UUID* and *Open source file*
 - Run **“UUID Reference: Browse All UUIDs”** → fuzzy-searchable list of every definition
-- Keep your own notes in a **personal dictionary** (`.vscode/uuid-dictionary.json`), a plain
-  `"UUID": "description"` map. Edit it by hand, or select a UUID and run
-  **“UUID Reference: Add UUID to Dictionary…”**
+- **Auto-aggregated, hand-editable dictionary** (`.vscode/uuid-dictionary.json`): all entries
+  from your configured `sources` are automatically merged into one flat `"UUID": "description"`
+  file. You can edit, add, or delete entries by hand — a 3-way merge preserves your manual edits
+  whenever sources update
 - List your definition files in a **project config file** (`.vscode/uuid-reference.json`)
   that you can edit by hand and commit with your project
-- Edit any of these files → the index **auto-reloads** (file watcher), or use
-  **“UUID Reference: Reload Definition Files”**
+- **Layered auto-reload**: detects changes to workspace files, external files (`~/…`, `/shared/…`),
+  and saves inside `files.watcherExclude` folders, incrementally re-parsing only the files that
+  actually changed (plus a quick stat check when VS Code regains focus after e.g. `git pull`)
 
 All of these files accept **comments and trailing commas** (JSONC), and both the config
 file and the dictionary get **autocomplete and validation** from bundled JSON Schemas.
@@ -61,17 +63,17 @@ Only the visible part of each editor is decorated, so large files stay fast.
 
 ## Configuration
 
-### Project config file and personal dictionary (recommended)
+### Project config file and auto-aggregated dictionary (recommended)
 
 Run **“UUID Reference: Open Project Config File”** to create `.vscode/uuid-reference.json`:
 
 ```jsonc
 {
-  // Personal dictionary: a plain "UUID": "description" map you can edit by hand.
-  // It has the highest priority when a UUID is defined in several files.
+  // Auto-aggregated dictionary: all entries from "sources" are synced here as a plain
+  // "UUID": "description" map. Manual edits are preserved when sources update.
   "dictionary": ".vscode/uuid-dictionary.json",
 
-  // More definition files. Each may use its own key names (dot paths work).
+  // Definition files to aggregate. Each may use its own key names (dot paths work).
   "sources": [
     { "path": "data/service-registry.json" },
     { "path": "~/team/feature-flags.json", "uuidKey": "meta.guid", "descriptionKey": "details.label" }
@@ -79,22 +81,18 @@ Run **“UUID Reference: Open Project Config File”** to create `.vscode/uuid-r
 }
 ```
 
-Run **“UUID Reference: Open Dictionary File”** to create or open the dictionary:
+When sources are loaded or updated, the extension automatically aggregates them into
+`.vscode/uuid-dictionary.json` using a **3-way merge** (with a sync snapshot stored in
+VS Code's `workspaceState`):
 
-```jsonc
-{
-  "f47ac10b-58cc-4372-a567-0e02b2c3d479": "User Authentication Service",
-  "2f4a9c1e-3b8d-4e5f-9a01-b2c3d4e5f607": { "description": "DB connection lost", "severity": "high" },
-}
-```
+- **New UUID in a source** → automatically added to `.vscode/uuid-dictionary.json`
+- **UUID updated in a source** → automatically updated if you haven't edited it; **your manual edit is preserved** if you changed it
+- **UUID removed from a source** → automatically removed if untouched; **kept** if you edited it
+- **UUID added manually** (by editing the file or via **“Add UUID to Dictionary…”**) → always kept
 
-Paths in the config file follow the same rules as the setting: absolute, `~/…`,
-`${workspaceFolder}/…` or relative to the first workspace folder. Both files are optional;
-if neither exists, the extension simply uses the `uuidReference.sources` setting.
-**“Add UUID to Dictionary…”** inserts entries as text, so your comments and formatting are kept.
-
-**Priority when a UUID is defined more than once:** personal dictionary → config file
-`sources` (in order) → `uuidReference.sources` setting (in order).
+**Source priority** (when the same UUID appears in several sources): config file `sources`
+(in order) → `uuidReference.sources` setting (in order). Any manual edit in the dictionary
+always takes precedence.
 
 ### VS Code settings
 
@@ -217,10 +215,13 @@ Project layout:
 ```
 src/uuid.ts       UUID regex helpers (pure)
 src/indexer.ts    JSON → entries extraction (pure, unit-tested)
-src/jsonc.ts      JSONC parsing + comment-preserving inserts (pure, unit-tested)
-src/annotate.ts   end-of-line annotation text (pure, unit-tested)
-src/inline.ts     faded end-of-line decorations (visible range only, debounced)
-src/config.ts     settings, project config file, dictionary + path resolution
+src/jsonc.ts       JSONC parsing + comment-preserving inserts (pure, unit-tested)
+src/sync.ts        3-way dictionary merge + formatter (pure, unit-tested)
+src/sourceCache.ts incremental per-source mtime/hash cache (pure, unit-tested)
+src/watcher.ts     3-layer file watcher (workspace, save hook, external fs.watch, focus check)
+src/annotate.ts    end-of-line annotation text (pure, unit-tested)
+src/inline.ts      faded end-of-line decorations (visible range only, debounced)
+src/config.ts      settings, project config file, dictionary + path resolution
 src/extension.ts  activation, hover, status bar, commands, watchers
 samples/          example definition files for all supported shapes
 schemas/          JSON Schemas for uuid-reference.json and uuid-dictionary.json
