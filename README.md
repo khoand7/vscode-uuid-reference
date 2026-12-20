@@ -2,10 +2,7 @@
 
 Turn cryptic UUIDs in your code into human-readable descriptions — inline at the end of the line, on hover, in the status bar, and via quick lookup — backed by your own JSON/JSONC definition files.
 
-```ts
-const owner = "f47ac10b-58cc-4372-a567-0e02b2c3d479";   // User Authentication Service
-notify(["9c858901-…", "6ba7b810-…"]);                    // Notification Hub · Billing Service
-```
+![UUID Reference demo](images/demo.gif)
 
 ---
 
