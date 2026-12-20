@@ -1,6 +1,7 @@
 .vscode/**
 src/**
 scripts/**
+samples/**
 tsconfig.json
 **/*.map
 .gitignore
