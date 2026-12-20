@@ -328,6 +328,33 @@ setTimeout(async () => {
         errors.push('addCurrentFile');
         console.error(`  ✗ command "addCurrentFile" failed: ${e.message}`);
     }
+    // addCurrentFile on an ambiguous JSON file: picks suggested keys from QuickPick without typing.
+    try {
+        const AMB_UUID = '88888888-1111-4222-8333-444444444444';
+        const AMB_PARENT = '88888888-2222-4222-8333-444444444444';
+        const AMB_FILE = path.join(WORKSPACE, 'ambiguous-defs.json');
+        fs.writeFileSync(AMB_FILE, JSON.stringify([
+            { serviceUuid: AMB_UUID, parentUuid: AMB_PARENT, title: 'Suggested Title', owner: 'Team A' },
+        ], null, 2));
+        const quickPickCalls = [];
+        nextQuickPick = (items) => {
+            quickPickCalls.push(items.map(i => i.label));
+            // Pick serviceUuid, then title, then Project config file.
+            return (
+                items.find(i => i.key === 'serviceUuid') ||
+                items.find(i => i.key === 'title') ||
+                items[0]
+            );
+        };
+        await registeredCommands.get('uuidReference.addCurrentFile')({ fsPath: AMB_FILE, scheme: 'file' });
+        assert.strictEqual(quickPickCalls.length, 3, `expected 3 QuickPicks (uuid, desc, scope), got ${quickPickCalls.length}`);
+        const entry = api.lookup(AMB_UUID);
+        assert.ok(entry && entry.description === 'Suggested Title', 'ambiguous file not indexed with picked keys');
+        console.log('  ✓ command "addCurrentFile" suggested JSON keys in QuickPick and indexed selected keys');
+    } catch (e) {
+        errors.push('addCurrentFile (key suggestions)');
+        console.error(`  ✗ command "addCurrentFile" (key suggestions) failed: ${e.message}`);
+    }
     nextInput = undefined;
     nextQuickPick = undefined;
     await run('openConfigFile (existing file)', 'uuidReference.openConfigFile');

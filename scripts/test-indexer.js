@@ -339,6 +339,55 @@ test('sync: formatDictionary preserves leading header comments', () => {
     assert.deepStrictEqual(parseJsonc(out).value, { [U1]: 'Auth' });
 });
 
+/* ---------------------------- key detection tests ------------------------- */
+
+const { inspectJsonSource } = require('../out/detect.js');
+
+console.log('\ndetect tests:');
+
+test('detect: direct UUID -> string map needs no prompts', () => {
+    const res = inspectJsonSource({ [U1]: 'Auth Service', [U2]: 'Billing' });
+    assert.strictEqual(res.shape, 'uuid-string');
+    assert.strictEqual(res.needsUuidKey, false);
+    assert.strictEqual(res.needsDescriptionKey, false);
+});
+
+test('detect: direct UUID -> object map with ambiguous text fields suggests description keys', () => {
+    const res = inspectJsonSource({
+        [U1]: { title: 'Auth', owner: 'Core' },
+        [U2]: { title: 'Billing', owner: 'Payments' },
+    });
+    assert.strictEqual(res.shape, 'uuid-object');
+    assert.strictEqual(res.needsUuidKey, false);
+    assert.strictEqual(res.needsDescriptionKey, true);
+    assert.deepStrictEqual(res.descriptionCandidates.map(c => c.key), ['owner', 'title']);
+});
+
+test('detect: nested custom keys (feature-flags.json) auto-detected with zero prompts', () => {
+    const flags = JSON.parse(fs.readFileSync(path.join(samplesDir, 'feature-flags.json'), 'utf8'));
+    const res = inspectJsonSource(flags);
+    assert.strictEqual(res.shape, 'objects');
+    assert.strictEqual(res.needsUuidKey, false);
+    assert.strictEqual(res.needsDescriptionKey, false);
+    assert.strictEqual(res.detectedUuidKey, 'meta.guid');
+    assert.strictEqual(res.detectedDescriptionKey, 'details.label');
+});
+
+test('detect: ambiguous objects suggest both UUID and description keys with samples', () => {
+    const res = inspectJsonSource({
+        items: [
+            { primaryId: U1, parentId: U2, title: 'Auth', summary: 'Handles OAuth' },
+            { primaryId: U3, parentId: U4, title: 'Notify', summary: 'Sends emails' },
+        ],
+    });
+    assert.strictEqual(res.shape, 'objects');
+    assert.strictEqual(res.needsUuidKey, true);
+    assert.strictEqual(res.needsDescriptionKey, true);
+    assert.deepStrictEqual(res.uuidCandidates.map(c => c.key), ['parentId', 'primaryId']);
+    assert.deepStrictEqual(res.descriptionCandidates.map(c => c.key), ['summary', 'title']);
+    assert.strictEqual(res.descriptionCandidates.find(c => c.key === 'title').sample, 'Auth');
+});
+
 /* ---------------------------- SourceCache tests --------------------------- */
 
 const asyncTests = [];

@@ -48,6 +48,7 @@ Or upload the generated `.vsix` manually at https://marketplace.visualstudio.com
 ```text
 src/uuid.ts        UUID regex helpers (pure)
 src/indexer.ts     JSON → entries extraction (pure, unit-tested)
+src/detect.ts      auto-detects UUID/description keys + QuickPick suggestions (pure, unit-tested)
 src/jsonc.ts       JSONC parsing + comment-preserving inserts (pure, unit-tested)
 src/sync.ts        3-way dictionary merge + formatter (pure, unit-tested)
 src/sourceCache.ts incremental per-source mtime/hash cache (pure, unit-tested)
