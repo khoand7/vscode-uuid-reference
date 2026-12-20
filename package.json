@@ -2,7 +2,7 @@
   "name": "vscode-uuid-reference",
   "displayName": "UUID Reference",
   "description": "Show human-readable descriptions for UUIDs from your own JSON definition files — via hover, the status bar on selection, and quick lookup commands.",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "publisher": "vscode-uuid-reference-local",
   "license": "MIT",
   "engines": {
@@ -38,6 +38,30 @@
         "icon": "$(library)"
       },
       {
+        "command": "uuidReference.addToDictionary",
+        "title": "Add UUID to Dictionary…",
+        "category": "UUID Reference",
+        "icon": "$(add)"
+      },
+      {
+        "command": "uuidReference.openDictionary",
+        "title": "Open Dictionary File",
+        "category": "UUID Reference",
+        "icon": "$(book)"
+      },
+      {
+        "command": "uuidReference.openConfigFile",
+        "title": "Open Project Config File",
+        "category": "UUID Reference",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "uuidReference.toggleInline",
+        "title": "Toggle Inline Descriptions",
+        "category": "UUID Reference",
+        "icon": "$(eye)"
+      },
+      {
         "command": "uuidReference.reload",
         "title": "Reload Definition Files",
         "category": "UUID Reference",
@@ -48,6 +72,12 @@
         "title": "Add Definition File…",
         "category": "UUID Reference",
         "icon": "$(add)"
+      },
+      {
+        "command": "uuidReference.addCurrentFile",
+        "title": "Add Current File as Definition File",
+        "category": "UUID Reference",
+        "icon": "$(file-add)"
       },
       {
         "command": "uuidReference.openSettings",
@@ -62,15 +92,44 @@
           "command": "uuidReference.lookup",
           "when": "editorHasSelection",
           "group": "1_modification@100"
+        },
+        {
+          "command": "uuidReference.addToDictionary",
+          "when": "editorHasSelection",
+          "group": "1_modification@101"
+        },
+        {
+          "command": "uuidReference.addCurrentFile",
+          "when": "resourceLangId == json || resourceLangId == jsonc",
+          "group": "1_modification@102"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "uuidReference.addCurrentFile",
+          "when": "resourceExtname == .json || resourceExtname == .jsonc",
+          "group": "7_modification@100"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "uuidReference.addCurrentFile",
+          "when": "resourceLangId == json || resourceLangId == jsonc",
+          "group": "1_modification@100"
         }
       ]
     },
     "configuration": {
       "title": "UUID Reference",
       "properties": {
+        "uuidReference.configFile": {
+          "type": "string",
+          "default": ".vscode/uuid-reference.json",
+          "markdownDescription": "Hand-editable project config file. It names your auto-aggregated `dictionary` file (default `.vscode/uuid-dictionary.json`) and lists `sources`. Supports absolute paths, `~/…`, `${workspaceFolder}/…` or a workspace-relative path. Run **UUID Reference: Open Project Config File** to create it."
+        },
         "uuidReference.sources": {
           "type": "array",
-          "markdownDescription": "JSON files that map UUIDs to descriptions. Add one entry per file — each file may use its own key names. When the same UUID appears in several files, the first source listed wins.",
+          "markdownDescription": "JSON files that map UUIDs to descriptions, aggregated together with the `sources` listed in the project config file (`uuidReference.configFile`) into the dictionary file. When the same UUID appears in several sources, the first source listed wins (config file sources before these).",
           "default": [],
           "items": {
             "type": "object",
@@ -101,6 +160,17 @@
           "default": true,
           "description": "Show the description when hovering over a known UUID in an editor."
         },
+        "uuidReference.inline.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the description of known UUIDs as faded text at the end of the line."
+        },
+        "uuidReference.inline.maxLength": {
+          "type": "number",
+          "default": 50,
+          "minimum": 10,
+          "description": "Maximum number of characters of each inline description (up to 3 UUIDs are described per line)."
+        },
         "uuidReference.statusBar.enabled": {
           "type": "boolean",
           "default": true,
@@ -113,7 +183,26 @@
           "description": "Maximum number of description characters shown in the status bar."
         }
       }
-    }
+    },
+    "languages": [
+      {
+        "id": "jsonc",
+        "filenames": [
+          "uuid-reference.json",
+          "uuid-dictionary.json"
+        ]
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "uuid-reference.json",
+        "url": "./schemas/uuid-reference.schema.json"
+      },
+      {
+        "fileMatch": "uuid-dictionary.json",
+        "url": "./schemas/uuid-dictionary.schema.json"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
