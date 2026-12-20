@@ -43,7 +43,7 @@ code --install-extension khoand7.vscode-uuid-reference
 ## Quick Start
 
 1. Open any JSON file that maps UUIDs to descriptions, right-click it, and choose **UUID Reference: Add Current File as Definition File** (or run **UUID Reference: Add Definition File…** from the Command Palette).
-2. Confirm which keys hold the UUID and description (defaults: `id` and `description`; dot paths like `meta.guid` are supported).
+2. The extension automatically inspects the file and extracts the UUID and description keys whenever possible (direct `UUID → description` maps, standard `id`/`description` objects, or unambiguous custom/nested keys). Only if it cannot determine the keys automatically will it prompt you — suggesting the JSON keys found in your file (with sample values) to pick from instead of typing them manually.
 3. Save it to the **Project config file** (`.vscode/uuid-reference.json`).
 4. Open any code file containing those UUIDs — descriptions immediately appear as `// …` faded text, on hover, and in the status bar.
 

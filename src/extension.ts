@@ -19,6 +19,7 @@ import {
     statusBarMaxLength,
     workspaceRoot,
 } from './config';
+import { KeyCandidate, SourceInspection, inspectJsonSource } from './detect';
 import { DefinitionEntry } from './indexer';
 import { InlineDecorator, makeDefinitionFileMatcher } from './inline';
 import {
@@ -776,6 +777,53 @@ export function activate(context: vscode.ExtensionContext) {
         )
     );
 
+    /** Prompt the user to pick a JSON key from detected candidates, or type a custom one. */
+    const pickOrEnterKey = async (opts: {
+        title: string;
+        placeholder: string;
+        prompt: string;
+        defaultValue: string;
+        candidates: KeyCandidate[];
+    }): Promise<string | undefined> => {
+        if (opts.candidates.length > 0) {
+            interface KeyItem extends vscode.QuickPickItem {
+                key?: string;
+                custom?: boolean;
+            }
+            const items: KeyItem[] = opts.candidates.map(c => ({
+                label: `$(symbol-key) ${c.key}`,
+                description: c.sample,
+                detail: `Found in ${c.count} entr${c.count === 1 ? 'y' : 'ies'}`,
+                key: c.key,
+            }));
+            items.push({
+                label: '$(edit) Enter custom key…',
+                description: 'Type a key or dot path manually (e.g. meta.id)',
+                custom: true,
+            });
+            const picked = await vscode.window.showQuickPick<KeyItem>(items, {
+                title: opts.title,
+                placeHolder: opts.placeholder,
+            });
+            if (!picked) {
+                return undefined;
+            }
+            if (!picked.custom && picked.key) {
+                return picked.key;
+            }
+        }
+
+        const entered = await vscode.window.showInputBox({
+            title: opts.title,
+            prompt: opts.prompt,
+            value: opts.defaultValue,
+        });
+        if (entered === undefined) {
+            return undefined;
+        }
+        return entered.trim() || opts.defaultValue;
+    };
+
     /** Guided flow to add a JSON file (picked via dialog or already open) as a definition source. */
     const addSourceFile = async (fileUri: vscode.Uri): Promise<void> => {
         if (fileUri.scheme !== 'file') {
@@ -811,28 +859,58 @@ export function activate(context: vscode.ExtensionContext) {
             return;
         }
 
-        const uuidKey = await vscode.window.showInputBox({
-            title: `UUID key (1/2) — ${path.basename(filePath)}`,
-            prompt: 'Key that contains the UUID — dot paths supported (e.g. meta.id)',
-            value: DEFAULT_UUID_KEY,
-        });
-        if (uuidKey === undefined) {
-            return;
-        }
-        const descriptionKey = await vscode.window.showInputBox({
-            title: `Description key (2/2) — ${path.basename(filePath)}`,
-            prompt: 'Key that contains the description — dot paths supported (e.g. details.label)',
-            value: DEFAULT_DESCRIPTION_KEY,
-        });
-        if (descriptionKey === undefined) {
-            return;
+        // Auto-inspect the file: only prompt when UUID or description keys cannot be inferred unambiguously.
+        let inspection: SourceInspection = {
+            shape: 'unknown',
+            needsUuidKey: true,
+            needsDescriptionKey: true,
+            uuidCandidates: [],
+            descriptionCandidates: [],
+        };
+        try {
+            const raw = parseJsonc(await fs.promises.readFile(filePath, 'utf8')).value;
+            inspection = inspectJsonSource(raw);
+        } catch {
+            // Unreadable or invalid JSON right now — fall back to prompting.
         }
 
-        const newSource: SourceConfig = {
-            path: filePath,
-            uuidKey: uuidKey.trim() || DEFAULT_UUID_KEY,
-            descriptionKey: descriptionKey.trim() || DEFAULT_DESCRIPTION_KEY,
-        };
+        const newSource: SourceConfig = { path: filePath };
+        const fileName = path.basename(filePath);
+
+        if (inspection.needsUuidKey) {
+            const chosen = await pickOrEnterKey({
+                title: `Select UUID key — ${fileName}`,
+                placeholder: 'Which JSON key holds the UUID?',
+                prompt: 'Key that contains the UUID (dot paths like meta.id work)',
+                defaultValue: DEFAULT_UUID_KEY,
+                candidates: inspection.uuidCandidates,
+            });
+            if (chosen === undefined) {
+                return;
+            }
+            newSource.uuidKey = chosen;
+        } else if (inspection.detectedUuidKey && inspection.detectedUuidKey !== DEFAULT_UUID_KEY) {
+            newSource.uuidKey = inspection.detectedUuidKey;
+        }
+
+        if (inspection.needsDescriptionKey) {
+            const chosen = await pickOrEnterKey({
+                title: `Select description key — ${fileName}`,
+                placeholder: 'Which JSON key holds the description?',
+                prompt: 'Key that contains the description (dot paths like details.label work)',
+                defaultValue: DEFAULT_DESCRIPTION_KEY,
+                candidates: inspection.descriptionCandidates,
+            });
+            if (chosen === undefined) {
+                return;
+            }
+            newSource.descriptionKey = chosen;
+        } else if (
+            inspection.detectedDescriptionKey &&
+            inspection.detectedDescriptionKey !== DEFAULT_DESCRIPTION_KEY
+        ) {
+            newSource.descriptionKey = inspection.detectedDescriptionKey;
+        }
 
         type Scope = 'configFile' | 'workspace' | 'global';
         interface ScopeItem extends vscode.QuickPickItem {
