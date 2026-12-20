@@ -42,6 +42,7 @@ fs.writeFileSync(CONFIG_FILE, `{
 }
 `);
 let nextInput; // value returned by the mocked showInputBox
+let nextQuickPick; // value returned by the mocked showQuickPick
 
 /** Minimal TextEditor mock that records the decorations applied to it. */
 function makeEditor(fsPath, lines) {
@@ -53,7 +54,7 @@ function makeEditor(fsPath, lines) {
             lineCount: lines.length,
             lineAt: (i) => ({
                 text: lines[i],
-                range: { end: { line: i, character: lines[i].length } },
+                range: { start: { line: i, character: 0 }, end: { line: i, character: lines[i].length } },
             }),
         },
         setDecorations(type, options) { this.decorations = options; },
@@ -122,7 +123,7 @@ const vscodeMock = {
         showInformationMessage: async () => undefined,
         showWarningMessage: async () => undefined,
         showErrorMessage: async () => undefined,
-        showQuickPick: async () => undefined,
+        showQuickPick: async (items) => (typeof nextQuickPick === 'function' ? nextQuickPick(items) : nextQuickPick),
         showInputBox: async () => nextInput,
         showTextDocument: async () => ({}),
         showOpenDialog: async () => undefined,
@@ -200,10 +201,10 @@ setTimeout(async () => {
 
     console.log('smoke tests:');
 
-    check('all 9 commands registered', () => {
+    check('all 10 commands registered', () => {
         for (const c of ['uuidReference.lookup', 'uuidReference.browse', 'uuidReference.reload', 'uuidReference.addSource', 'uuidReference.openSettings',
             'uuidReference.addToDictionary', 'uuidReference.openDictionary', 'uuidReference.openConfigFile',
-            'uuidReference.toggleInline']) {
+            'uuidReference.toggleInline', 'uuidReference.addCurrentFile']) {
             assert.ok(registeredCommands.has(c), `missing ${c}`);
         }
     });
@@ -276,12 +277,12 @@ setTimeout(async () => {
         assert.ok(Array.isArray(decos), 'no decorations applied to code editor');
         assert.strictEqual(decos.length, 2, `expected 2 annotated lines, got ${decos.length}`);
         assert.strictEqual(decos[0].range.start.line, 0);
-        assert.strictEqual(decos[0].range.start.character, codeEditor.document.lineAt(0).text.length);
-        assert.strictEqual(decos[0].renderOptions.after.contentText, 'Overridden by dictionary');
+        assert.strictEqual(decos[0].range.end.character, codeEditor.document.lineAt(0).text.length);
+        assert.strictEqual(decos[0].renderOptions.after.contentText, '// Overridden by dictionary');
         assert.strictEqual(decos[1].range.start.line, 3);
         assert.strictEqual(
             decos[1].renderOptions.after.contentText,
-            'Dictionary entry · Feature flag: dark-mode rollout',
+            '// Dictionary entry · Feature flag: dark-mode rollout',
             'duplicates should be shown once, in order'
         );
     });
@@ -308,6 +309,27 @@ setTimeout(async () => {
     await run('openSettings', 'uuidReference.openSettings');
     await run('toggleInline', 'uuidReference.toggleInline');
     await run('addSource (dialog cancelled)', 'uuidReference.addSource');
+
+    // addCurrentFile: adds a new JSON file to .vscode/uuid-reference.json and indexes it.
+    try {
+        const EXTRA_UUID = '77777777-1111-4222-8333-444444444444';
+        const EXTRA_FILE = path.join(WORKSPACE, 'extra-defs.json');
+        fs.writeFileSync(EXTRA_FILE, JSON.stringify({ [EXTRA_UUID]: 'Extra current file entry' }, null, 2));
+        nextInput = 'id';
+        nextQuickPick = (items) => items[0]; // Project config file
+        await registeredCommands.get('uuidReference.addCurrentFile')({ fsPath: EXTRA_FILE, scheme: 'file' });
+        const entry = api.lookup(EXTRA_UUID);
+        assert.ok(entry && entry.description === 'Extra current file entry', 'extra file not indexed');
+        const { parseJsonc } = require('../out/jsonc.js');
+        const cfg = parseJsonc(fs.readFileSync(CONFIG_FILE, 'utf8')).value;
+        assert.ok(cfg.sources.some(s => s.path === 'extra-defs.json'), 'extra file not saved to project config');
+        console.log('  ✓ command "addCurrentFile" added file to project config and indexed it');
+    } catch (e) {
+        errors.push('addCurrentFile');
+        console.error(`  ✗ command "addCurrentFile" failed: ${e.message}`);
+    }
+    nextInput = undefined;
+    nextQuickPick = undefined;
     await run('openConfigFile (existing file)', 'uuidReference.openConfigFile');
     await run('openDictionary (existing file)', 'uuidReference.openDictionary');
 

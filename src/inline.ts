@@ -40,17 +40,23 @@ export class InlineDecorator implements vscode.Disposable {
 
     constructor(private readonly deps: InlineDecoratorDeps) {
         this.decorationType = vscode.window.createTextEditorDecorationType({
+            isWholeLine: true,
             after: {
                 color: new vscode.ThemeColor('editorCodeLens.foreground'),
                 fontStyle: 'italic',
                 margin: '0 0 0 2em',
             },
-            rangeBehavior: vscode.DecorationRangeBehavior.ClosedOpen,
+            rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
         });
 
         this.disposables.push(
             this.decorationType,
             vscode.window.onDidChangeVisibleTextEditors(() => this.refreshAll()),
+            vscode.window.onDidChangeActiveTextEditor(editor => {
+                if (editor) {
+                    this.update(editor);
+                }
+            }),
             vscode.window.onDidChangeTextEditorVisibleRanges(e => this.schedule(e.textEditor, SCROLL_DEBOUNCE_MS)),
             vscode.workspace.onDidChangeTextDocument(e => {
                 for (const editor of vscode.window.visibleTextEditors) {
@@ -89,7 +95,8 @@ export class InlineDecorator implements vscode.Disposable {
         const scheme = doc.uri.scheme;
         if (
             !this.deps.enabled() ||
-            (scheme !== 'file' && scheme !== 'untitled') ||
+            scheme === 'output' ||
+            scheme === 'debug' ||
             (scheme === 'file' && this.deps.isDefinitionFile(doc.uri.fsPath))
         ) {
             editor.setDecorations(this.decorationType, []);
@@ -117,10 +124,16 @@ export class InlineDecorator implements vscode.Disposable {
             if (!text) {
                 continue;
             }
-            const end = line.range.end;
             options.push({
-                range: new vscode.Range(end, end),
-                renderOptions: { after: { contentText: text } },
+                range: line.range,
+                renderOptions: {
+                    after: {
+                        contentText: `// ${text}`,
+                        color: new vscode.ThemeColor('editorCodeLens.foreground'),
+                        fontStyle: 'italic',
+                        margin: '0 0 0 2em',
+                    },
+                },
             });
         }
         editor.setDecorations(this.decorationType, options);

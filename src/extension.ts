@@ -776,6 +776,134 @@ export function activate(context: vscode.ExtensionContext) {
         )
     );
 
+    /** Guided flow to add a JSON file (picked via dialog or already open) as a definition source. */
+    const addSourceFile = async (fileUri: vscode.Uri): Promise<void> => {
+        if (fileUri.scheme !== 'file') {
+            void vscode.window.showWarningMessage(
+                'UUID Reference: save the file to disk before adding it as a definition file.'
+            );
+            return;
+        }
+
+        await index.ensureLoaded();
+        const filePath = path.normalize(fileUri.fsPath);
+        const dictPath = index.getDictionaryPath();
+        const cfgPath = configFilePath();
+
+        if (dictPath && isSamePath(filePath, dictPath)) {
+            void vscode.window.showWarningMessage(
+                `UUID Reference: ${path.basename(filePath)} is already the aggregated dictionary file.`
+            );
+            return;
+        }
+        if (cfgPath && isSamePath(filePath, cfgPath)) {
+            void vscode.window.showWarningMessage(
+                `UUID Reference: ${path.basename(filePath)} is the project config file, not a definition source.`
+            );
+            return;
+        }
+
+        const existingSources = (await collectSources()).sources;
+        if (existingSources.some(s => isSamePath(s.resolvedPath, filePath))) {
+            void vscode.window.showInformationMessage(
+                `UUID Reference: ${path.basename(filePath)} is already configured as a definition file.`
+            );
+            return;
+        }
+
+        const uuidKey = await vscode.window.showInputBox({
+            title: `UUID key (1/2) — ${path.basename(filePath)}`,
+            prompt: 'Key that contains the UUID — dot paths supported (e.g. meta.id)',
+            value: DEFAULT_UUID_KEY,
+        });
+        if (uuidKey === undefined) {
+            return;
+        }
+        const descriptionKey = await vscode.window.showInputBox({
+            title: `Description key (2/2) — ${path.basename(filePath)}`,
+            prompt: 'Key that contains the description — dot paths supported (e.g. details.label)',
+            value: DEFAULT_DESCRIPTION_KEY,
+        });
+        if (descriptionKey === undefined) {
+            return;
+        }
+
+        const newSource: SourceConfig = {
+            path: filePath,
+            uuidKey: uuidKey.trim() || DEFAULT_UUID_KEY,
+            descriptionKey: descriptionKey.trim() || DEFAULT_DESCRIPTION_KEY,
+        };
+
+        type Scope = 'configFile' | 'workspace' | 'global';
+        interface ScopeItem extends vscode.QuickPickItem {
+            scope: Scope;
+        }
+        const scopeItems: ScopeItem[] = [];
+        if (cfgPath) {
+            scopeItems.push({
+                label: '$(file-code) Project config file',
+                description: `Saved in ${toWorkspaceRelative(cfgPath)} (easy to edit by hand)`,
+                scope: 'configFile',
+            });
+        }
+        if (workspaceRoot()) {
+            scopeItems.push({
+                label: '$(repo) Workspace settings',
+                description: 'Saved in .vscode/settings.json (this workspace only)',
+                scope: 'workspace',
+            });
+        }
+        scopeItems.push({
+            label: '$(account) User settings',
+            description: 'Saved in your user settings (all workspaces)',
+            scope: 'global',
+        });
+
+        let scope: Scope = 'global';
+        if (scopeItems.length > 1) {
+            const scopePick = await vscode.window.showQuickPick<ScopeItem>(scopeItems, {
+                title: 'Where should this source be saved?',
+            });
+            if (!scopePick) {
+                return;
+            }
+            scope = scopePick.scope;
+        }
+        if (scope !== 'global') {
+            newSource.path = toWorkspaceRelative(filePath);
+        }
+
+        try {
+            if (scope === 'configFile' && cfgPath) {
+                const dict = toWorkspaceRelative(dictionaryPath({}) ?? DEFAULT_DICTIONARY_FILE);
+                await createIfMissing(cfgPath, CONFIG_TEMPLATE(dict));
+                const text = await fs.promises.readFile(cfgPath, 'utf8');
+                const updated = appendToTopLevelArray(
+                    text,
+                    'sources',
+                    inlineObjectJson({ ...newSource })
+                );
+                await fs.promises.writeFile(cfgPath, updated, 'utf8');
+            } else {
+                const cfg = vscode.workspace.getConfiguration('uuidReference');
+                const sources = [...(cfg.get<SourceConfig[]>('sources') ?? []), newSource];
+                await cfg.update(
+                    'sources',
+                    sources,
+                    scope === 'workspace' ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global
+                );
+            }
+        } catch (err) {
+            void vscode.window.showErrorMessage(`UUID Reference: could not save source — ${(err as Error).message}`);
+            return;
+        }
+
+        await refresh();
+        void vscode.window.showInformationMessage(
+            `UUID Reference: added ${path.basename(newSource.path)} — ${index.size()} definition(s) indexed.`
+        );
+    };
+
     context.subscriptions.push(
         vscode.commands.registerCommand('uuidReference.addSource', async () => {
             const uris = await vscode.window.showOpenDialog({
@@ -783,105 +911,25 @@ export function activate(context: vscode.ExtensionContext) {
                 canSelectFolders: false,
                 canSelectMany: false,
                 openLabel: 'Select JSON definition file',
-                filters: { 'JSON Files': ['json'] },
+                filters: { 'JSON Files': ['json', 'jsonc'] },
             });
             if (!uris || uris.length === 0) {
                 return;
             }
-            const fileUri = uris[0];
+            await addSourceFile(uris[0]);
+        })
+    );
 
-            const uuidKey = await vscode.window.showInputBox({
-                title: 'UUID key (1/2)',
-                prompt: 'Key that contains the UUID — dot paths supported (e.g. meta.id)',
-                value: DEFAULT_UUID_KEY,
-            });
-            if (uuidKey === undefined) {
+    context.subscriptions.push(
+        vscode.commands.registerCommand('uuidReference.addCurrentFile', async (uri?: vscode.Uri) => {
+            const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+            if (!target) {
+                void vscode.window.showWarningMessage(
+                    'UUID Reference: no active file to add. Open a JSON file first.'
+                );
                 return;
             }
-            const descriptionKey = await vscode.window.showInputBox({
-                title: 'Description key (2/2)',
-                prompt: 'Key that contains the description — dot paths supported (e.g. details.label)',
-                value: DEFAULT_DESCRIPTION_KEY,
-            });
-            if (descriptionKey === undefined) {
-                return;
-            }
-
-            const newSource: SourceConfig = {
-                path: fileUri.fsPath,
-                uuidKey: uuidKey.trim() || DEFAULT_UUID_KEY,
-                descriptionKey: descriptionKey.trim() || DEFAULT_DESCRIPTION_KEY,
-            };
-
-            type Scope = 'configFile' | 'workspace' | 'global';
-            interface ScopeItem extends vscode.QuickPickItem {
-                scope: Scope;
-            }
-            const scopeItems: ScopeItem[] = [];
-            const cfgFile = configFilePath();
-            if (cfgFile) {
-                scopeItems.push({
-                    label: '$(file-code) Project config file',
-                    description: `Saved in ${toWorkspaceRelative(cfgFile)} (easy to edit by hand)`,
-                    scope: 'configFile',
-                });
-            }
-            if (workspaceRoot()) {
-                scopeItems.push({
-                    label: '$(repo) Workspace settings',
-                    description: 'Saved in .vscode/settings.json (this workspace only)',
-                    scope: 'workspace',
-                });
-            }
-            scopeItems.push({
-                label: '$(account) User settings',
-                description: 'Saved in your user settings (all workspaces)',
-                scope: 'global',
-            });
-
-            let scope: Scope = 'global';
-            if (scopeItems.length > 1) {
-                const scopePick = await vscode.window.showQuickPick<ScopeItem>(scopeItems, {
-                    title: 'Where should this source be saved?',
-                });
-                if (!scopePick) {
-                    return;
-                }
-                scope = scopePick.scope;
-            }
-            if (scope !== 'global') {
-                newSource.path = toWorkspaceRelative(fileUri.fsPath);
-            }
-
-            try {
-                if (scope === 'configFile' && cfgFile) {
-                    const dict = toWorkspaceRelative(dictionaryPath({}) ?? DEFAULT_DICTIONARY_FILE);
-                    await createIfMissing(cfgFile, CONFIG_TEMPLATE(dict));
-                    const text = await fs.promises.readFile(cfgFile, 'utf8');
-                    const updated = appendToTopLevelArray(
-                        text,
-                        'sources',
-                        inlineObjectJson({ ...newSource })
-                    );
-                    await fs.promises.writeFile(cfgFile, updated, 'utf8');
-                } else {
-                    const cfg = vscode.workspace.getConfiguration('uuidReference');
-                    const sources = [...(cfg.get<SourceConfig[]>('sources') ?? []), newSource];
-                    await cfg.update(
-                        'sources',
-                        sources,
-                        scope === 'workspace' ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global
-                    );
-                }
-            } catch (err) {
-                void vscode.window.showErrorMessage(`UUID Reference: could not save source — ${(err as Error).message}`);
-                return;
-            }
-
-            await refresh();
-            void vscode.window.showInformationMessage(
-                `UUID Reference: added ${path.basename(newSource.path)} — ${index.size()} definition(s) indexed.`
-            );
+            await addSourceFile(target);
         })
     );
 

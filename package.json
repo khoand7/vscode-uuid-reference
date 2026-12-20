@@ -74,6 +74,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "uuidReference.addCurrentFile",
+        "title": "Add Current File as Definition File",
+        "category": "UUID Reference",
+        "icon": "$(file-add)"
+      },
+      {
         "command": "uuidReference.openSettings",
         "title": "Open Settings",
         "category": "UUID Reference",
@@ -91,6 +97,25 @@
           "command": "uuidReference.addToDictionary",
           "when": "editorHasSelection",
           "group": "1_modification@101"
+        },
+        {
+          "command": "uuidReference.addCurrentFile",
+          "when": "resourceLangId == json || resourceLangId == jsonc",
+          "group": "1_modification@102"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "uuidReference.addCurrentFile",
+          "when": "resourceExtname == .json || resourceExtname == .jsonc",
+          "group": "7_modification@100"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "uuidReference.addCurrentFile",
+          "when": "resourceLangId == json || resourceLangId == jsonc",
+          "group": "1_modification@100"
         }
       ]
     },

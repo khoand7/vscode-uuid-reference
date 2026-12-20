@@ -51,8 +51,8 @@ code --install-extension vscode-uuid-reference-0.3.0.vsix
 ## Inline descriptions
 
 ```ts
-const owner = "f47ac10b-58cc-4372-a567-0e02b2c3d479";   User Authentication Service
-notify(["9c858901-…", "6ba7b810-…"]);                    Notification Hub · Billing Service
+const owner = "f47ac10b-58cc-4372-a567-0e02b2c3d479";   // User Authentication Service
+notify(["9c858901-…", "6ba7b810-…"]);                    // Notification Hub · Billing Service
 ```
 
 The faded text uses your theme's CodeLens color. Up to 3 UUIDs are described per line;
@@ -193,6 +193,7 @@ Non-string descriptions are JSON-stringified; entries whose key value is not a v
 | `UUID Reference: Toggle Inline Descriptions` | Turns the end-of-line descriptions on/off (user setting) |
 | `UUID Reference: Reload Definition Files` | Re-reads all sources and reports counts/problems |
 | `UUID Reference: Add Definition File…` | Guided flow: pick a JSON file → enter its UUID/description keys → save it to the project config file, workspace settings or user settings |
+| `UUID Reference: Add Current File as Definition File` | Adds the currently open JSON/JSONC file (or a file right-clicked in the Explorer / editor tab) as a definition source |
 | `UUID Reference: Open Settings` | Jumps to the extension’s settings |
 
 ---
