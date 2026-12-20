@@ -5,3 +5,7 @@ tsconfig.json
 **/*.map
 .gitignore
 node_modules/**
+*.vsix
+test.txt
+DEVELOPMENT.md
+.DS_Store
