@@ -1,50 +1,51 @@
-# UUID Reference (VS Code Extension)
+# UUID Reference
 
-Turn cryptic UUIDs into human-readable descriptions. Point the extension at one or more
-**JSON definition files**, tell it **which key holds the UUID** and **which key holds the
-description**, and it will:
+Turn cryptic UUIDs in your code into human-readable descriptions — inline at the end of the line, on hover, in the status bar, and via quick lookup — backed by your own JSON/JSONC definition files.
 
-- **Inline**: known UUIDs get their description shown as **faded text at the end of the line**
-  (toggle with **“UUID Reference: Toggle Inline Descriptions”**)
-- **Hover** over any known UUID in an editor → description tooltip
-- **Select** a UUID → description appears in the **status bar** (click it for full details)
-- Run **“UUID Reference: Look Up Selected UUID”** from the command palette or the editor
-  right-click menu → QuickPick with *Copy description*, *Copy UUID* and *Open source file*
-- Run **“UUID Reference: Browse All UUIDs”** → fuzzy-searchable list of every definition
-- **Auto-aggregated, hand-editable dictionary** (`.vscode/uuid-dictionary.json`): all entries
-  from your configured `sources` are automatically merged into one flat `"UUID": "description"`
-  file. You can edit, add, or delete entries by hand — a 3-way merge preserves your manual edits
-  whenever sources update
-- List your definition files in a **project config file** (`.vscode/uuid-reference.json`)
-  that you can edit by hand and commit with your project
-- **Layered auto-reload**: detects changes to workspace files, external files (`~/…`, `/shared/…`),
-  and saves inside `files.watcherExclude` folders, incrementally re-parsing only the files that
-  actually changed (plus a quick stat check when VS Code regains focus after e.g. `git pull`)
+```ts
+const owner = "f47ac10b-58cc-4372-a567-0e02b2c3d479";   // User Authentication Service
+notify(["9c858901-…", "6ba7b810-…"]);                    // Notification Hub · Billing Service
+```
 
-All of these files accept **comments and trailing commas** (JSONC), and both the config
-file and the dictionary get **autocomplete and validation** from bundled JSON Schemas.
-The `uuidReference.sources` VS Code setting is still supported, and the guided
-**“UUID Reference: Add Definition File…”** command can save to the config file or to settings.
+---
+
+## Features
+
+- **Inline faded descriptions:** Known UUIDs display `// <description>` in faded italic text at the end of the line (toggle anytime with **UUID Reference: Toggle Inline Descriptions**). Only the visible viewport is decorated, so large files stay fast.
+- **Hover tooltips:** Hover over any known UUID to see its full description and source file.
+- **Status bar preview:** Select a UUID to see its description in the status bar; click it for quick actions.
+- **Quick Lookup & Browse:**
+  - **Look Up Selected UUID** (Command Palette or editor right-click menu) → *Copy description*, *Copy UUID*, *Edit in dictionary*, or *Open source file* (jumps straight to the matching line).
+  - **Browse All UUIDs** → fuzzy-search every indexed definition by description, UUID, or file.
+- **Auto-aggregated, hand-editable dictionary (`.vscode/uuid-dictionary.json`):** All entries from your configured `sources` are automatically merged into one flat `"UUID": "description"` file. Edit, add, or delete entries directly — a **3-way merge** preserves your manual edits whenever sources update.
+- **Add Current File as Definition File:** Right-click any `.json`/`.jsonc` file in the Explorer, editor, or editor tab to register it as a definition source in seconds.
+- **Layered auto-reload:** Detects changes to workspace files, saves inside `files.watcherExclude` folders, external files (`~/…`, `/shared/…`), and updates made outside VS Code (e.g. `git pull`) when the window regains focus — incrementally re-parsing only files whose content actually changed.
+- **JSONC & Schema support:** Comments and trailing commas are supported in all definition and config files, with bundled JSON Schemas for autocomplete and validation in `uuid-reference.json` and `uuid-dictionary.json`.
 
 ---
 
 ## Installation
 
-### From a packaged `.vsix`
+### From the VS Code Marketplace
+
+1. Open the **Extensions** view (`Ctrl+Shift+X` / `Cmd+Shift+X`).
+2. Search for **UUID Reference**.
+3. Click **Install**.
+
+Or install from the terminal:
 
 ```bash
-npm install
-npm run package        # produces vscode-uuid-reference-0.3.0.vsix
-code --install-extension vscode-uuid-reference-0.3.0.vsix
+code --install-extension khoand7.vscode-uuid-reference
 ```
 
-(In VS Code: *Extensions* view → `…` menu → *Install from VSIX…*.)
+---
 
-### Run from source (development)
+## Quick Start
 
-1. Open this folder in VS Code.
-2. `npm install`
-3. Press `F5` (launches an Extension Development Host with the extension loaded).
+1. Open any JSON file that maps UUIDs to descriptions, right-click it, and choose **UUID Reference: Add Current File as Definition File** (or run **UUID Reference: Add Definition File…** from the Command Palette).
+2. Confirm which keys hold the UUID and description (defaults: `id` and `description`; dot paths like `meta.guid` are supported).
+3. Save it to the **Project config file** (`.vscode/uuid-reference.json`).
+4. Open any code file containing those UUIDs — descriptions immediately appear as `// …` faded text, on hover, and in the status bar.
 
 ---
 
@@ -55,9 +56,9 @@ const owner = "f47ac10b-58cc-4372-a567-0e02b2c3d479";   // User Authentication S
 notify(["9c858901-…", "6ba7b810-…"]);                    // Notification Hub · Billing Service
 ```
 
-The faded text uses your theme's CodeLens color. Up to 3 UUIDs are described per line;
-lines longer than 2000 characters and the definition files themselves are skipped.
-Only the visible part of each editor is decorated, so large files stay fast.
+- Uses your theme's `editorCodeLens.foreground` color.
+- Up to 3 distinct UUIDs are described per line (extra ones appear as `(+N more)`).
+- Lines longer than 2000 characters (such as minified files) and the definition/dictionary files themselves are skipped.
 
 ---
 
@@ -65,7 +66,7 @@ Only the visible part of each editor is decorated, so large files stay fast.
 
 ### Project config file and auto-aggregated dictionary (recommended)
 
-Run **“UUID Reference: Open Project Config File”** to create `.vscode/uuid-reference.json`:
+Run **UUID Reference: Open Project Config File** to create `.vscode/uuid-reference.json`:
 
 ```jsonc
 {
@@ -81,18 +82,14 @@ Run **“UUID Reference: Open Project Config File”** to create `.vscode/uuid-r
 }
 ```
 
-When sources are loaded or updated, the extension automatically aggregates them into
-`.vscode/uuid-dictionary.json` using a **3-way merge** (with a sync snapshot stored in
-VS Code's `workspaceState`):
+When sources are loaded or updated, the extension automatically aggregates them into `.vscode/uuid-dictionary.json` using a **3-way merge** (with a sync snapshot stored in VS Code's `workspaceState`):
 
-- **New UUID in a source** → automatically added to `.vscode/uuid-dictionary.json`
-- **UUID updated in a source** → automatically updated if you haven't edited it; **your manual edit is preserved** if you changed it
-- **UUID removed from a source** → automatically removed if untouched; **kept** if you edited it
-- **UUID added manually** (by editing the file or via **“Add UUID to Dictionary…”**) → always kept
+- **New UUID in a source** → automatically added to `.vscode/uuid-dictionary.json`.
+- **UUID updated in a source** → automatically updated if you haven't edited it; **your manual edit is preserved** if you changed it.
+- **UUID removed from a source** → automatically removed if untouched; **kept** if you edited it.
+- **UUID added manually** (by editing the file or via **Add UUID to Dictionary…**) → always kept.
 
-**Source priority** (when the same UUID appears in several sources): config file `sources`
-(in order) → `uuidReference.sources` setting (in order). Any manual edit in the dictionary
-always takes precedence.
+**Source priority** (when the same UUID appears in several sources): config file `sources` (in order) → `uuidReference.sources` setting (in order). Any manual edit in the dictionary always takes precedence.
 
 ### VS Code settings
 
@@ -116,7 +113,7 @@ Each item of `uuidReference.sources` has:
 | `uuidKey` | `id` | Key that contains the UUID. **Dot paths** supported (e.g. `meta.guid`). |
 | `descriptionKey` | `description` | Key that contains the description. **Dot paths** supported (e.g. `details.label`). |
 
-### Example (`settings.json`)
+#### Example (`settings.json`)
 
 ```jsonc
 {
@@ -140,17 +137,15 @@ Each item of `uuidReference.sources` has:
 }
 ```
 
-If the same UUID appears in several sources, **the first source listed wins**.
-Load status and any warnings (missing file, invalid JSON…) are logged to the
-**Output panel → “UUID Reference”**.
+Load status and any warnings (missing file, invalid JSON…) are logged to **Output → UUID Reference**.
 
 ---
 
 ## Supported JSON shapes
 
-The extension is tolerant — all of these work (see the `samples/` folder in the extension source):
+All of these shapes work automatically (see `samples/` in the repository):
 
-**1. Array of objects (anywhere, even nested under wrapper keys)** — uses `uuidKey`/`descriptionKey`:
+**1. Array of objects (anywhere, even nested under wrapper keys)** — uses `uuidKey` / `descriptionKey`:
 
 ```json
 {
@@ -176,8 +171,7 @@ The extension is tolerant — all of these work (see the `samples/` folder in th
 }
 ```
 
-Non-string descriptions are JSON-stringified; entries whose key value is not a valid
-`8-4-4-4-12` UUID are silently skipped.
+Non-string descriptions are JSON-stringified; entries whose key value is not a valid `8-4-4-4-12` UUID are silently skipped.
 
 ---
 
@@ -187,47 +181,16 @@ Non-string descriptions are JSON-stringified; entries whose key value is not a v
 | --- | --- |
 | `UUID Reference: Look Up Selected UUID` | Looks up the selection (or the UUID under the cursor) and shows details with copy/open actions |
 | `UUID Reference: Browse All UUIDs` | Searchable QuickPick over every indexed definition |
-| `UUID Reference: Add UUID to Dictionary…` | Adds the selected UUID (or one you type in) with a description to your personal dictionary. Also available from the editor right-click menu and from “No definition found” messages |
-| `UUID Reference: Open Dictionary File` | Opens the personal dictionary, creating it from a template if needed |
+| `UUID Reference: Add UUID to Dictionary…` | Adds the selected UUID (or one you type in) with a description to the dictionary. Also available from the editor right-click menu and from “No definition found” messages |
+| `UUID Reference: Open Dictionary File` | Opens the auto-aggregated dictionary, creating it from a template if needed |
 | `UUID Reference: Open Project Config File` | Opens `.vscode/uuid-reference.json`, creating it from a template if needed |
 | `UUID Reference: Toggle Inline Descriptions` | Turns the end-of-line descriptions on/off (user setting) |
-| `UUID Reference: Reload Definition Files` | Re-reads all sources and reports counts/problems |
-| `UUID Reference: Add Definition File…` | Guided flow: pick a JSON file → enter its UUID/description keys → save it to the project config file, workspace settings or user settings |
+| `UUID Reference: Reload Definition Files` | Force-reloads all sources, re-syncs the dictionary, and reports counts/problems |
+| `UUID Reference: Add Definition File…` | Guided flow: pick a JSON file → enter its UUID/description keys → save to project config or settings |
 | `UUID Reference: Add Current File as Definition File` | Adds the currently open JSON/JSONC file (or a file right-clicked in the Explorer / editor tab) as a definition source |
-| `UUID Reference: Open Settings` | Jumps to the extension’s settings |
+| `UUID Reference: Open Settings` | Jumps to the extension's settings |
 
 ---
-
-## Development
-
-```bash
-npm run compile   # tsc → out/
-npm run watch     # incremental compile
-npm test          # indexer unit tests + extension smoke tests (pure Node, no VS Code needed)
-npm run package   # build the .vsix
-```
-
-The smoke test (`scripts/smoke-activate.js`) loads the compiled extension against a mock
-of the VS Code API and verifies activation, indexing from a real sample file, the status
-bar, the hover provider, and every command handler.
-
-Project layout:
-
-```
-src/uuid.ts       UUID regex helpers (pure)
-src/indexer.ts    JSON → entries extraction (pure, unit-tested)
-src/jsonc.ts       JSONC parsing + comment-preserving inserts (pure, unit-tested)
-src/sync.ts        3-way dictionary merge + formatter (pure, unit-tested)
-src/sourceCache.ts incremental per-source mtime/hash cache (pure, unit-tested)
-src/watcher.ts     3-layer file watcher (workspace, save hook, external fs.watch, focus check)
-src/annotate.ts    end-of-line annotation text (pure, unit-tested)
-src/inline.ts      faded end-of-line decorations (visible range only, debounced)
-src/config.ts      settings, project config file, dictionary + path resolution
-src/extension.ts  activation, hover, status bar, commands, watchers
-samples/          example definition files for all supported shapes
-schemas/          JSON Schemas for uuid-reference.json and uuid-dictionary.json
-scripts/          indexer unit tests
-```
 
 ## License
 
