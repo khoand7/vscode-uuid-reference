@@ -18,6 +18,9 @@
     "url": "https://github.com/khoand7/vscode-uuid-reference/issues"
   },
   "homepage": "https://github.com/khoand7/vscode-uuid-reference#readme",
+  "sponsor": {
+    "url": "https://ko-fi.com/khoandanvy"
+  },
   "engines": {
     "vscode": "^1.75.0"
   },
