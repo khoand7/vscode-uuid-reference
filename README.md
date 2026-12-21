@@ -189,6 +189,12 @@ Non-string descriptions are JSON-stringified; entries whose key value is not a v
 
 ---
 
+## Support
+
+If you find this extension useful, you can support its development: [☕ Buy me a coffee on Ko-fi](https://ko-fi.com/khoandanvy)
+
+---
+
 ## License
 
 MIT
