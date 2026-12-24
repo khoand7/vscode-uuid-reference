@@ -388,6 +388,51 @@ test('detect: ambiguous objects suggest both UUID and description keys with samp
     assert.strictEqual(res.descriptionCandidates.find(c => c.key === 'title').sample, 'Auth');
 });
 
+/* ---------------------------- UUID generator tests ------------------------ */
+
+const { generateUuidV4, generateUuidV7, generateUuid, isUuid, NIL_UUID, MAX_UUID } =
+    require('../out/uuid.js');
+
+console.log('\nuuid generator tests:');
+
+test('generateUuidV4: valid RFC 9562 v4 lowercase UUID', () => {
+    const u1 = generateUuidV4();
+    const u2 = generateUuidV4();
+    assert.ok(isUuid(u1));
+    assert.strictEqual(u1, u1.toLowerCase());
+    assert.strictEqual(u1[14], '4', 'version nibble must be 4');
+    assert.ok(['8', '9', 'a', 'b'].includes(u1[19]), 'variant nibble must be 8/9/a/b');
+    assert.notStrictEqual(u1, u2);
+});
+
+test('generateUuidV7: valid RFC 9562 v7 lowercase UUID and time-ordered', () => {
+    const earlier = generateUuidV7(1700000000000);
+    const later = generateUuidV7(1700000001000);
+    assert.ok(isUuid(earlier));
+    assert.ok(isUuid(later));
+    assert.strictEqual(earlier, earlier.toLowerCase());
+    assert.strictEqual(earlier[14], '7', 'version nibble must be 7');
+    assert.ok(['8', '9', 'a', 'b'].includes(earlier[19]), 'variant nibble must be 8/9/a/b');
+    assert.ok(earlier < later, 'UUID v7 should sort chronologically');
+});
+
+test('generateUuid: supports v4, v7, nil, max in lowercase and UPPERCASE', () => {
+    const v4Upper = generateUuid('v4', 'upper');
+    assert.ok(isUuid(v4Upper));
+    assert.strictEqual(v4Upper, v4Upper.toUpperCase());
+    assert.strictEqual(v4Upper[14], '4');
+
+    const v7Upper = generateUuid('v7', 'upper');
+    assert.ok(isUuid(v7Upper));
+    assert.strictEqual(v7Upper, v7Upper.toUpperCase());
+    assert.strictEqual(v7Upper[14], '7');
+
+    assert.strictEqual(generateUuid('nil', 'lower'), NIL_UUID);
+    assert.strictEqual(generateUuid('nil', 'upper'), NIL_UUID);
+    assert.strictEqual(generateUuid('max', 'lower'), MAX_UUID);
+    assert.strictEqual(generateUuid('max', 'upper'), MAX_UUID.toUpperCase());
+});
+
 /* ---------------------------- SourceCache tests --------------------------- */
 
 const asyncTests = [];
