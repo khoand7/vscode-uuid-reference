@@ -62,18 +62,23 @@ Non-string descriptions are JSON-stringified; invalid UUIDs are skipped. See `sa
 
 ## Publishing
 
-### VS Code Marketplace
-```bash
-npx vsce login khoand7
-npx vsce publish
-```
-Or upload the `.vsix` manually at https://marketplace.visualstudio.com/manage.
+### Automated via GitHub Actions (Trusted Publishing / OIDC — recommended)
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds, tests, packages, and publishes to both **VS Code Marketplace** and **Open VSX** without long-lived tokens:
 
-### Open VSX (VSCodium, Cursor, Windsurf, …)
-```bash
-npx ovsx publish vscode-uuid-reference-0.4.0.vsix -p <OPEN_VSX_TOKEN>
-```
-Or upload manually at https://open-vsx.org/user-settings/extensions.
+1. One-time setup on **VS Code Marketplace** (`https://marketplace.visualstudio.com/manage/publishers/khoand7`) and **Open VSX** (`https://open-vsx.org/`): register a **Trusted Publishing** policy pointing to:
+   - Owner: `khoand7`
+   - Repository: `vscode-uuid-reference`
+   - Workflow filename: `release.yml`
+2. Bump `version` in `package.json`, update `CHANGELOG.md`, commit, and push a version tag:
+   ```bash
+   git tag v0.4.0
+   git push origin v0.4.0
+   ```
+   You can also trigger the workflow manually from the GitHub **Actions** tab (**Run workflow**).
+
+### Manual Publishing
+- **VS Code Marketplace**: upload the `.vsix` at https://marketplace.visualstudio.com/manage (or run `npx vsce publish`).
+- **Open VSX**: upload at https://open-vsx.org/user-settings/extensions (or run `npx ovsx publish vscode-uuid-reference-0.4.0.vsix -p <OPEN_VSX_TOKEN>`).
 
 ## Project Layout
 
