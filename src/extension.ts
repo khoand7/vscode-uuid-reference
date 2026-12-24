@@ -9,6 +9,7 @@ import {
     SourceConfig,
     collectSources,
     configFilePath,
+    defaultGenerateVersion,
     dictionaryPath,
     hoverEnabled,
     inlineEnabled,
@@ -38,7 +39,16 @@ import {
     mergeDictionary,
     parseDictionaryObject,
 } from './sync';
-import { UUID_PATTERN, firstUuidIn, isUuid } from './uuid';
+import {
+    MAX_UUID,
+    NIL_UUID,
+    UUID_PATTERN,
+    UuidCase,
+    UuidVersion,
+    firstUuidIn,
+    generateUuid,
+    isUuid,
+} from './uuid';
 import { LayeredWatcher } from './watcher';
 
 const SNAPSHOT_STATE_KEY = 'uuidReference.syncSnapshot';
@@ -1147,6 +1157,151 @@ export function activate(context: vscode.ExtensionContext) {
             if (pick === 'Open Dictionary') {
                 await openFileAt(file, uuid);
             }
+        })
+    );
+
+    /* ----------------------- Generate & insert UUIDs ------------------------ */
+
+    /** Insert (or replace the primary selection with) a UUID at the single primary cursor. */
+    const insertAtPrimaryCursor = async (uuid: string): Promise<boolean> => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor) {
+            void vscode.window.showWarningMessage(
+                'UUID Reference: open a text editor to insert a UUID.'
+            );
+            return false;
+        }
+        return editor.edit(editBuilder => {
+            editBuilder.replace(editor.selection, uuid);
+        });
+    };
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('uuidReference.generateLowercase', async () => {
+            const uuid = generateUuid(defaultGenerateVersion(), 'lower');
+            await insertAtPrimaryCursor(uuid);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('uuidReference.generateUppercase', async () => {
+            const uuid = generateUuid(defaultGenerateVersion(), 'upper');
+            await insertAtPrimaryCursor(uuid);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('uuidReference.generate', async () => {
+            if (!vscode.window.activeTextEditor) {
+                void vscode.window.showWarningMessage(
+                    'UUID Reference: open a text editor to insert a UUID.'
+                );
+                return;
+            }
+            interface GenerateItem extends vscode.QuickPickItem {
+                version: UuidVersion;
+                letterCase: UuidCase;
+            }
+            const items: GenerateItem[] = [
+                {
+                    label: '$(sparkle) UUID v4 — Random (lowercase)',
+                    description: 'e.g. f47ac10b-58cc-4372-a567-0e02b2c3d479',
+                    version: 'v4',
+                    letterCase: 'lower',
+                },
+                {
+                    label: '$(sparkle) UUID v4 — Random (UPPERCASE)',
+                    description: 'e.g. F47AC10B-58CC-4372-A567-0E02B2C3D479',
+                    version: 'v4',
+                    letterCase: 'upper',
+                },
+                {
+                    label: '$(clock) UUID v7 — Time-ordered (lowercase)',
+                    description: 'Sortable Unix epoch timestamp (RFC 9562)',
+                    version: 'v7',
+                    letterCase: 'lower',
+                },
+                {
+                    label: '$(clock) UUID v7 — Time-ordered (UPPERCASE)',
+                    description: 'Sortable Unix epoch timestamp (RFC 9562)',
+                    version: 'v7',
+                    letterCase: 'upper',
+                },
+                {
+                    label: '$(circle-slash) Nil UUID',
+                    description: NIL_UUID,
+                    version: 'nil',
+                    letterCase: 'lower',
+                },
+                {
+                    label: '$(symbol-numeric) Max UUID (lowercase)',
+                    description: MAX_UUID,
+                    version: 'max',
+                    letterCase: 'lower',
+                },
+                {
+                    label: '$(symbol-numeric) Max UUID (UPPERCASE)',
+                    description: MAX_UUID.toUpperCase(),
+                    version: 'max',
+                    letterCase: 'upper',
+                },
+            ];
+            const picked = await vscode.window.showQuickPick<GenerateItem>(items, {
+                title: 'Generate UUID',
+                placeHolder: 'Select UUID version and case to insert at cursor…',
+            });
+            if (!picked) {
+                return;
+            }
+            const uuid = generateUuid(picked.version, picked.letterCase);
+            await insertAtPrimaryCursor(uuid);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('uuidReference.insertFromDictionary', async () => {
+            if (!vscode.window.activeTextEditor) {
+                void vscode.window.showWarningMessage(
+                    'UUID Reference: open a text editor to insert a UUID.'
+                );
+                return;
+            }
+            await index.ensureLoaded();
+            const entries = index.all();
+            if (entries.length === 0) {
+                const pick = await vscode.window.showInformationMessage(
+                    'No UUID definitions loaded yet. Add entries to your dictionary or point the extension at JSON files.',
+                    'Add to Dictionary…',
+                    'Add Definition File…',
+                    'Open Project Config'
+                );
+                if (pick === 'Add to Dictionary…') {
+                    void vscode.commands.executeCommand('uuidReference.addToDictionary');
+                } else if (pick === 'Add Definition File…') {
+                    void vscode.commands.executeCommand('uuidReference.addSource');
+                } else if (pick === 'Open Project Config') {
+                    void vscode.commands.executeCommand('uuidReference.openConfigFile');
+                }
+                return;
+            }
+
+            type InsertItem = vscode.QuickPickItem & { entry: DefinitionEntry };
+            const items: InsertItem[] = entries.map(entry => ({
+                label: collapseWhitespace(entry.description) || '(no description)',
+                description: entry.uuid,
+                detail: `$(file-json) ${path.basename(entry.sourcePath)}`,
+                entry,
+            }));
+            const picked = await vscode.window.showQuickPick<InsertItem>(items, {
+                title: 'Insert UUID from Dictionary',
+                placeHolder: `Search ${entries.length} UUID definition(s) to insert at cursor…`,
+                matchOnDescription: true,
+                matchOnDetail: true,
+            });
+            if (!picked) {
+                return;
+            }
+            await insertAtPrimaryCursor(picked.entry.uuid);
         })
     );
 

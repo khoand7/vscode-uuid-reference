@@ -10,3 +10,4 @@ node_modules/**
 test.txt
 DEVELOPMENT.md
 .DS_Store
+.github/**

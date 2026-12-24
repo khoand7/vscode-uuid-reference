@@ -79,6 +79,7 @@ let mockSources = [{ path: SAMPLE_FILE }];
 
 const disposable = () => ({ dispose() {} });
 
+let lastEdits = [];
 const vscodeMock = {
     workspace: {
         workspaceFolders: [{ uri: { fsPath: WORKSPACE } }],
@@ -101,7 +102,20 @@ const vscodeMock = {
     window: {
         activeTextEditor: {
             document: { getText: () => `selected: ${KNOWN_UUID}` },
-            selection: { active: { line: 0, character: 0 } },
+            selection: { active: { line: 0, character: 0 }, start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+            selections: [
+                { active: { line: 0, character: 0 }, start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+                { active: { line: 1, character: 0 }, start: { line: 1, character: 0 }, end: { line: 1, character: 0 } },
+            ],
+            edit: async (cb) => {
+                const calls = [];
+                cb({
+                    replace: (range, text) => calls.push({ range, text }),
+                    insert: (pos, text) => calls.push({ pos, text }),
+                });
+                lastEdits = calls;
+                return true;
+            },
         },
         createOutputChannel: () => ({ appendLine: () => {}, show: () => {}, dispose() {} }),
         createStatusBarItem: () => {
@@ -201,10 +215,12 @@ setTimeout(async () => {
 
     console.log('smoke tests:');
 
-    check('all 10 commands registered', () => {
+    check('all 14 commands registered', () => {
         for (const c of ['uuidReference.lookup', 'uuidReference.browse', 'uuidReference.reload', 'uuidReference.addSource', 'uuidReference.openSettings',
             'uuidReference.addToDictionary', 'uuidReference.openDictionary', 'uuidReference.openConfigFile',
-            'uuidReference.toggleInline', 'uuidReference.addCurrentFile']) {
+            'uuidReference.toggleInline', 'uuidReference.addCurrentFile',
+            'uuidReference.generateLowercase', 'uuidReference.generateUppercase',
+            'uuidReference.generate', 'uuidReference.insertFromDictionary']) {
             assert.ok(registeredCommands.has(c), `missing ${c}`);
         }
     });
@@ -359,6 +375,44 @@ setTimeout(async () => {
     nextQuickPick = undefined;
     await run('openConfigFile (existing file)', 'uuidReference.openConfigFile');
     await run('openDictionary (existing file)', 'uuidReference.openDictionary');
+
+    // generateLowercase, generateUppercase, generate, insertFromDictionary (single primary cursor only).
+    try {
+        const { isUuid } = require('../out/uuid.js');
+
+        lastEdits = [];
+        await registeredCommands.get('uuidReference.generateLowercase')();
+        assert.strictEqual(lastEdits.length, 1, 'should insert at single primary cursor only');
+        assert.ok(isUuid(lastEdits[0].text), 'generated lowercase text is not a UUID');
+        assert.strictEqual(lastEdits[0].text, lastEdits[0].text.toLowerCase(), 'should be lowercase');
+        assert.strictEqual(lastEdits[0].range, vscodeMock.window.activeTextEditor.selection, 'should target primary selection');
+
+        lastEdits = [];
+        await registeredCommands.get('uuidReference.generateUppercase')();
+        assert.strictEqual(lastEdits.length, 1, 'should insert at single primary cursor only');
+        assert.ok(isUuid(lastEdits[0].text), 'generated uppercase text is not a UUID');
+        assert.strictEqual(lastEdits[0].text, lastEdits[0].text.toUpperCase(), 'should be UPPERCASE');
+
+        lastEdits = [];
+        nextQuickPick = (items) => items.find(i => i.version === 'v7' && i.letterCase === 'upper');
+        await registeredCommands.get('uuidReference.generate')();
+        assert.strictEqual(lastEdits.length, 1, 'should insert chosen UUID at single primary cursor');
+        assert.ok(isUuid(lastEdits[0].text), 'generated v7 text is not a UUID');
+        assert.strictEqual(lastEdits[0].text[14], '7', 'should be UUID v7');
+        assert.strictEqual(lastEdits[0].text, lastEdits[0].text.toUpperCase(), 'should be UPPERCASE');
+
+        lastEdits = [];
+        nextQuickPick = (items) => items.find(i => i.entry && i.entry.normalizedUuid === DICT_UUID);
+        await registeredCommands.get('uuidReference.insertFromDictionary')();
+        assert.strictEqual(lastEdits.length, 1, 'should insert dictionary UUID at single primary cursor');
+        assert.strictEqual(lastEdits[0].text, DICT_UUID, 'should insert selected dictionary UUID');
+        nextQuickPick = undefined;
+
+        console.log('  ✓ generate (lower/upper/choose) and insertFromDictionary work on single cursor');
+    } catch (e) {
+        errors.push('generate/insert');
+        console.error(`  ✗ generate/insert failed: ${e.message}`);
+    }
 
     // addToDictionary: preset UUID + mocked description input.
     nextInput = 'Added from smoke test';

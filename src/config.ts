@@ -95,6 +95,13 @@ export function statusBarMaxLength(): number {
     return Number.isFinite(n) && n >= 10 ? Math.floor(n) : 60;
 }
 
+export type DefaultGenerateVersion = 'v4' | 'v7';
+
+export function defaultGenerateVersion(): DefaultGenerateVersion {
+    const v = cfg().get<string>('generate.version', 'v4');
+    return v === 'v7' ? 'v7' : 'v4';
+}
+
 /** First workspace folder path, if any. */
 export function workspaceRoot(): string | undefined {
     const folders = vscode.workspace.workspaceFolders;

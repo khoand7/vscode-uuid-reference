@@ -2,7 +2,7 @@
   "name": "vscode-uuid-reference",
   "displayName": "UUID Reference",
   "description": "Show human-readable descriptions for UUIDs from your own JSON definition files — via hover, the status bar on selection, and quick lookup commands.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "khoand7",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -100,6 +100,30 @@
         "title": "Open Settings",
         "category": "UUID Reference",
         "icon": "$(gear)"
+      },
+      {
+        "command": "uuidReference.generateLowercase",
+        "title": "Generate UUID (lowercase)",
+        "category": "UUID Reference",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "uuidReference.generateUppercase",
+        "title": "Generate UUID (UPPERCASE)",
+        "category": "UUID Reference",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "uuidReference.generate",
+        "title": "Generate UUID (Choose Type…)",
+        "category": "UUID Reference",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "uuidReference.insertFromDictionary",
+        "title": "Insert UUID from Dictionary…",
+        "category": "UUID Reference",
+        "icon": "$(insert)"
       }
     ],
     "menus": {
@@ -197,6 +221,19 @@
           "default": 60,
           "minimum": 10,
           "description": "Maximum number of description characters shown in the status bar."
+        },
+        "uuidReference.generate.version": {
+          "type": "string",
+          "enum": [
+            "v4",
+            "v7"
+          ],
+          "enumDescriptions": [
+            "Random UUID (most common)",
+            "Time-ordered Unix epoch UUID (RFC 9562)"
+          ],
+          "default": "v4",
+          "description": "Default UUID version used by Generate UUID (lowercase / UPPERCASE) commands."
         }
       }
     },

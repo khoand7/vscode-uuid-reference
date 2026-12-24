@@ -2,6 +2,18 @@
 
 All notable changes to **UUID Reference** are documented in this file.
 
+## [0.4.0] - 2026-12-24
+
+### Added
+- **Generate UUID (lowercase)** (`uuidReference.generateLowercase`) and **Generate UUID (UPPERCASE)** (`uuidReference.generateUppercase`) commands to insert a generated UUID at the primary cursor.
+- **Generate UUID (Choose Type…)** (`uuidReference.generate`) command supporting **UUID v4** (random), **UUID v7** (time-ordered, RFC 9562), **Nil UUID**, and **Max UUID** in lowercase or UPPERCASE.
+- **Insert UUID from Dictionary…** (`uuidReference.insertFromDictionary`) command to fuzzy-search indexed UUIDs and insert the chosen one at the primary cursor.
+- Setting `uuidReference.generate.version` (`v4` | `v7`) to configure the default version for the quick generate commands.
+- Sponsor links (`package.json` `sponsor` field and `.github/FUNDING.yml`).
+
+### Changed
+- Streamlined `README.md` and added a demo GIF for UUID generation and insertion.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
