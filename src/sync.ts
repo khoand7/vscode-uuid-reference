@@ -27,6 +27,8 @@ export interface MergeOptions {
     fileExisted: boolean;
     /** True when a previous sync snapshot exists in workspaceState. */
     hasSnapshot: boolean;
+    /** When true (e.g. a source file has invalid JSON), never auto-remove entries. */
+    skipRemovals?: boolean;
 }
 
 export interface MergeResult {
@@ -109,12 +111,15 @@ export function mergeDictionary(
             }
         } else {
             // UUID is no longer present in any source.
-            if (opts.hasSnapshot && prev !== undefined && prev === cur.description) {
+            if (!opts.skipRemovals && opts.hasSnapshot && prev !== undefined && prev === cur.description) {
                 // Came from a source and user never edited it → auto-remove.
                 stats.removed++;
             } else {
-                // Added manually by user, or edited by user → keep it.
+                // Added manually by user, edited by user, or removals paused due to parse error → keep it.
                 entries.set(norm, { uuid: cur.uuid, description: cur.description });
+                if (opts.skipRemovals && prev !== undefined) {
+                    nextSnapshot[norm] = prev;
+                }
                 stats.preserved++;
             }
         }

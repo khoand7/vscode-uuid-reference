@@ -68,6 +68,7 @@ const codeEditor = makeEditor(path.join(WORKSPACE, 'app.ts'), [
     `pair("${DICT_UUID}", "${FLAG_UUID}", "${DICT_UUID}");`,
 ]);
 const dictEditor = makeEditor(DICT_FILE, [`  "${DICT_UUID}": "Dictionary entry",`]);
+const sourceEditor = makeEditor(SAMPLE_FILE, [`      "id": "${KNOWN_UUID}",`]);
 const decorationTypes = [];
 
 /* ------------------------------ vscode mock ------------------------------ */
@@ -128,7 +129,7 @@ const vscodeMock = {
         onDidChangeVisibleTextEditors: () => disposable(),
         onDidChangeTextEditorVisibleRanges: () => disposable(),
         onDidChangeWindowState: () => disposable(),
-        visibleTextEditors: [codeEditor, dictEditor],
+        visibleTextEditors: [codeEditor, dictEditor, sourceEditor],
         createTextEditorDecorationType: (opts) => {
             const t = { opts, dispose() {} };
             decorationTypes.push(t);
@@ -303,8 +304,10 @@ setTimeout(async () => {
         );
     });
 
-    check('definition files themselves are not annotated', () => {
+    check('source files are annotated, while the dictionary file itself is skipped', () => {
         assert.deepStrictEqual(dictEditor.decorations, []);
+        assert.ok(Array.isArray(sourceEditor.decorations) && sourceEditor.decorations.length === 1, 'source file should be annotated');
+        assert.strictEqual(sourceEditor.decorations[0].renderOptions.after.contentText, '// Overridden by dictionary');
     });
 
     check('hover stays quiet for unknown UUID', () => {
@@ -438,6 +441,13 @@ setTimeout(async () => {
         let onDisk = parseJsonc(fs.readFileSync(DICT_FILE, 'utf8')).value;
         assert.strictEqual(onDisk[DYN_UUID], 'Dynamic v2', 'untouched entry did not auto-update');
         assert.strictEqual(onDisk[KNOWN_UUID], 'Overridden by dictionary', 'user edit lost on source update');
+
+        // Corrupt DYNAMIC_SRC with invalid JSON: cached entry must stay in index and dictionary.
+        fs.writeFileSync(DYNAMIC_SRC, '{ "broken": ');
+        await api.reload();
+        onDisk = parseJsonc(fs.readFileSync(DICT_FILE, 'utf8')).value;
+        assert.strictEqual(onDisk[DYN_UUID], 'Dynamic v2', 'invalid JSON should not remove dictionary entry');
+        assert.strictEqual(api.lookup(DYN_UUID)?.description, 'Dynamic v2', 'invalid JSON should keep cached lookup');
 
         fs.writeFileSync(DYNAMIC_SRC, JSON.stringify({}, null, 2));
         await api.reload();

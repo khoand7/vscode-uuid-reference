@@ -22,7 +22,7 @@ import {
 } from './config';
 import { KeyCandidate, SourceInspection, inspectJsonSource } from './detect';
 import { DefinitionEntry } from './indexer';
-import { InlineDecorator, makeDefinitionFileMatcher } from './inline';
+import { InlineDecorator, makeFileMatcher } from './inline';
 import {
     appendToTopLevelArray,
     appendTopLevelProperty,
@@ -209,6 +209,7 @@ class UuidIndex {
         const fromSources = new Map<string, SourceEntry>();
         let loadedCount = 0;
         let cachedCount = 0;
+        let hadParseError = false;
 
         for (const src of collected.sources) {
             const res = await this.sourceCache.load(
@@ -217,9 +218,14 @@ class UuidIndex {
                 src.descriptionKey,
                 force
             );
+            if (res.parseError) {
+                hadParseError = true;
+            }
             if (res.warning) {
                 warnings.push(res.warning);
-                continue;
+                if (res.entries.length === 0) {
+                    continue;
+                }
             }
             if (res.fromCache) {
                 cachedCount++;
@@ -280,7 +286,11 @@ class UuidIndex {
                     currentDict,
                     prevSnapshot ?? {},
                     fromSources,
-                    { fileExisted, hasSnapshot: prevSnapshot !== undefined }
+                    {
+                        fileExisted,
+                        hasSnapshot: prevSnapshot !== undefined,
+                        skipRemovals: hadParseError,
+                    }
                 );
 
                 // Write back only when the 3-way merge actually changed the dictionary.
@@ -480,7 +490,9 @@ export function activate(context: vscode.ExtensionContext) {
 
     const inline = new InlineDecorator({
         lookup: uuid => index.get(uuid)?.description,
-        isDefinitionFile: makeDefinitionFileMatcher(() => index.watchPaths()),
+        // Allow inline annotations inside source files (useful for cross-referenced UUIDs);
+        // only skip the auto-aggregated dictionary file itself.
+        isSkippedFile: makeFileMatcher(() => [index.getDictionaryPath()]),
         enabled: inlineEnabled,
         maxLength: inlineMaxLength,
     });

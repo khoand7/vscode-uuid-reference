@@ -332,6 +332,19 @@ test('sync: respects manual deletion when file is non-empty, repopulates when fi
     assert.strictEqual(regen.changed, true);
 });
 
+test('sync: skipRemovals preserves untouched entries and snapshot when a source has invalid JSON', () => {
+    const current = parseDictionaryObject({ [U1]: 'Auth' });
+    const lastSynced = { [U1]: 'Auth' };
+    const res = mergeDictionary(current, lastSynced, toSrcMap([]), {
+        fileExisted: true,
+        hasSnapshot: true,
+        skipRemovals: true,
+    });
+    assert.strictEqual(res.changed, false);
+    assert.strictEqual(res.entries.get(U1).description, 'Auth');
+    assert.strictEqual(res.nextSnapshot[U1], 'Auth');
+});
+
 test('sync: formatDictionary preserves leading header comments', () => {
     const existing = '// My custom header\n{\n  "a": "b"\n}\n';
     const out = formatDictionary(parseDictionaryObject({ [U1]: 'Auth' }), existing);
@@ -463,6 +476,15 @@ asyncTest('sourceCache: hits cache on unchanged file and reloads on content chan
         const r3 = await cache.load(file, 'id', 'description');
         assert.strictEqual(r3.fromCache, true);
         assert.strictEqual(r3.changed, false);
+
+        // Invalid JSON → preserves previous cached entries and reports parseError warning.
+        fs.writeFileSync(file, '{ "broken": ');
+        const rErr = await cache.load(file, 'id', 'description');
+        assert.strictEqual(rErr.parseError, true);
+        assert.ok(rErr.warning && rErr.warning.includes('Invalid JSON'));
+        assert.strictEqual(rErr.fromCache, true);
+        assert.strictEqual(rErr.entries.length, 1);
+        assert.strictEqual(rErr.entries[0].description, 'v1');
 
         // Real content change → reloads and parses.
         fs.writeFileSync(file, JSON.stringify({ [U1]: 'v2' }));

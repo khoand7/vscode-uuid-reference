@@ -17,8 +17,8 @@ const SCROLL_DEBOUNCE_MS = 100;
 export interface InlineDecoratorDeps {
     /** Description for a UUID, or undefined when unknown. */
     lookup(uuid: string): string | undefined;
-    /** Definition files are not annotated (every line would just repeat itself). */
-    isDefinitionFile(fsPath: string): boolean;
+    /** Aggregated dictionary file is not annotated (every line already shows `"UUID": "description"`). */
+    isSkippedFile(fsPath: string): boolean;
     enabled(): boolean;
     maxLength(): number;
 }
@@ -29,8 +29,8 @@ function samePath(a: string, b: string): boolean {
     return process.platform === 'linux' ? na === nb : na.toLowerCase() === nb.toLowerCase();
 }
 
-export function makeDefinitionFileMatcher(paths: () => string[]): (fsPath: string) => boolean {
-    return fsPath => paths().some(p => samePath(p, fsPath));
+export function makeFileMatcher(paths: () => (string | undefined)[]): (fsPath: string) => boolean {
+    return fsPath => paths().some(p => p !== undefined && samePath(p, fsPath));
 }
 
 export class InlineDecorator implements vscode.Disposable {
@@ -97,7 +97,7 @@ export class InlineDecorator implements vscode.Disposable {
             !this.deps.enabled() ||
             scheme === 'output' ||
             scheme === 'debug' ||
-            (scheme === 'file' && this.deps.isDefinitionFile(doc.uri.fsPath))
+            (scheme === 'file' && this.deps.isSkippedFile(doc.uri.fsPath))
         ) {
             editor.setDecorations(this.decorationType, []);
             return;
