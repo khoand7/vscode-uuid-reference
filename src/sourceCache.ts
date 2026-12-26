@@ -31,6 +31,8 @@ export interface SourceLoadResult {
     fromCache: boolean;
     /** Non-empty when reading or parsing failed. */
     warning?: string;
+    /** True when the file exists but could not be parsed as valid JSON/JSONC. */
+    parseError?: boolean;
 }
 
 export function sha256(text: string): string {
@@ -83,7 +85,17 @@ export class SourceCache {
         // Read & parse (with 1 short retry on JSON parse error in case another process is mid-write).
         const parsed = await this.readAndParseWithRetry(resolvedPath);
         if ('warning' in parsed) {
-            // Keep previous cache entry on transient parse error? No — drop so next check retries cleanly.
+            if (parsed.parseError) {
+                // Keep previous cached entries on invalid JSON so a mid-edit typo never wipes
+                // the dictionary or hides inline/hover annotations; only emit a warning.
+                return {
+                    entries: cached ? cached.entries : [],
+                    changed: false,
+                    fromCache: cached !== undefined,
+                    warning: parsed.warning,
+                    parseError: true,
+                };
+            }
             this.cache.delete(resolvedPath);
             return {
                 entries: [],
@@ -120,13 +132,13 @@ export class SourceCache {
 
     private async readAndParseWithRetry(
         resolvedPath: string
-    ): Promise<{ root: unknown; hash: string } | { warning: string }> {
+    ): Promise<{ root: unknown; hash: string } | { warning: string; parseError: boolean }> {
         for (let attempt = 0; attempt < 2; attempt++) {
             let text: string;
             try {
                 text = await fs.promises.readFile(resolvedPath, 'utf8');
             } catch (err) {
-                return { warning: `Cannot read ${resolvedPath}: ${(err as Error).message}` };
+                return { warning: `Cannot read ${resolvedPath}: ${(err as Error).message}`, parseError: false };
             }
 
             try {
@@ -137,11 +149,11 @@ export class SourceCache {
                     await delay(this.retryDelayMs);
                     continue;
                 }
-                return { warning: `Invalid JSON in ${resolvedPath}: ${(err as Error).message}` };
+                return { warning: `Invalid JSON in ${resolvedPath}: ${(err as Error).message}`, parseError: true };
             }
         }
         /* istanbul ignore next */
-        return { warning: `Cannot read ${resolvedPath}` };
+        return { warning: `Cannot read ${resolvedPath}`, parseError: false };
     }
 
     /** Drop cache entry for a specific file so the next load re-reads it. */
