@@ -2,6 +2,14 @@
 
 All notable changes to **UUID Reference** are documented in this file.
 
+## [0.4.1] - 2026-12-26
+
+### Changed
+- **Inline descriptions in source files:** Known UUIDs now display `// <description>` inline faded text inside configured source files as well (helpful when source files cross-reference other UUIDs). Only the auto-aggregated dictionary file itself is skipped.
+
+### Fixed
+- **Resilient invalid-JSON handling:** When a source file temporarily contains invalid JSON syntax (e.g. while editing), the extension now preserves its previously cached entries and skips auto-removing entries from `.vscode/uuid-dictionary.json`, logging a warning to the Output panel until the file is valid again.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added
